@@ -207,7 +207,7 @@ function EventContent({ page, pending, onShowNewest, focus, feedVersion, back, a
 
       {pending && (
         <div className={styles.arrived} role="status">
-          <span>Nytt besked{newest ? ` ${changeTime(newest.sourceIssuedAt ?? newest.recordedAt, ref)}` : ''}{newest?.changes[0] ? `: ${newest.changes[0].text}` : ''}</span>
+          <span><strong>Nytt besked{newest ? ` ${changeTime(newest.sourceIssuedAt ?? newest.recordedAt, ref)}` : ''}</strong>{newest?.changes[0] ? `: ${newest.changes[0].text}` : ''}</span>
           <button type="button" onClick={onShowNewest}>Visa senaste beskedet</button>
         </div>
       )}
@@ -222,7 +222,7 @@ function EventContent({ page, pending, onShowNewest, focus, feedVersion, back, a
         <h1 className={styles.title} ref={titleRef} tabIndex={-1}>{shown.title}</h1>
         {change && (
           <p className={styles.change}>
-            <strong>{change.label}</strong> {change.text}
+            <strong>{change.label}</strong> · <span>{change.text}</span>
           </p>
         )}
         {moreChanges.length > 0 && <ul className={styles.moreChanges}>{moreChanges.map((c) => <li key={c.kind}>{c.text}</li>)}</ul>}
@@ -264,8 +264,8 @@ function EventContent({ page, pending, onShowNewest, focus, feedVersion, back, a
             </div>
             {split && (
               <div className={styles.parts} role="group" aria-label="Visa">
-                <button type="button" aria-pressed={part !== 'earlier'} onClick={() => { setPart('now'); setAll(false); }}>Berörs nu · {now.length}</button>
-                <button type="button" aria-pressed={part === 'earlier'} onClick={() => { setPart('earlier'); setAll(false); }}>Tidigare berörda · {earlier.length}</button>
+                <button type="button" aria-pressed={part !== 'earlier'} onClick={() => { setPart('now'); setAll(false); }}>Berörs nu <span>{now.length}</span></button>
+                <button type="button" aria-pressed={part === 'earlier'} onClick={() => { setPart('earlier'); setAll(false); }}>Tidigare berörda <span>{earlier.length}</span></button>
               </div>
             )}
             {allAcknowledged && <span className={styles.done} role="status">Alla kvitterade</span>}

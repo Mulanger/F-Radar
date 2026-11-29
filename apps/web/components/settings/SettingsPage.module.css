@@ -14,8 +14,8 @@
 .slider::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; margin-top: calc((var(--track) - 28px) / 2); border-radius: 50%; background: #fff; border: 2px solid #14171a; box-shadow: 0 4px 12px -4px rgba(20, 23, 26, 0.45); }
 .slider::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: #fff; border: 2px solid #14171a; box-shadow: 0 4px 12px -4px rgba(20, 23, 26, 0.45); }
 .slider:focus-visible { outline: none; }
-.slider:focus-visible::-webkit-slider-thumb { outline: 3px solid oklch(0.75 0.08 205); outline-offset: 2px; }
-.slider:focus-visible::-moz-range-thumb { outline: 3px solid oklch(0.75 0.08 205); outline-offset: 2px; }
+.slider:focus-visible::-webkit-slider-thumb { outline: 2px solid #14171a; outline-offset: 2px; }
+.slider:focus-visible::-moz-range-thumb { outline: 2px solid #14171a; outline-offset: 2px; }
 /* Tick labels follow the thumb's travel (the thumb is 28px wide). */
 .ticks { position: absolute; left: 14px; right: 14px; bottom: 0; height: 16px; font-size: 11.5px; color: #9aa1a8; }
 .ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }

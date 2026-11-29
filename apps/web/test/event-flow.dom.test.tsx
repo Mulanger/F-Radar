@@ -59,10 +59,10 @@ describe('acknowledging the properties in view (Fas 1)', () => {
     const base = live(demoEventPage(demoPortfolio, DEMO_OUTAGE_EVENT_ID)!);
     const page: EventPage = { ...base, properties: base.properties.map((p, i) => ({ ...p, matched: i !== 0 })) };
     render(<EventPageView page={page} />);
-    expect(screen.getByRole('button', { name: 'Berörs nu · 2' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Berörs nu 2' }).getAttribute('aria-pressed')).toBe('true');
     const list = screen.getByRole('region', { name: 'Fastighetslista' });
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Tidigare berörda · 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tidigare berörda 1' }));
     expect(within(screen.getByRole('region', { name: 'Fastighetslista' })).getAllByRole('listitem')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Visa på karta' }));
     expect(screen.getByTestId('map').textContent).toBe('3 på kartan · Berörs nu 2 · Tidigare berörd 1');
@@ -74,7 +74,7 @@ describe('what changed, newest first (Fas 2)', () => {
     const page = live(demoEventPage(demoPortfolio, DEMO_OUTAGE_EVENT_ID)!);
     render(<EventPageView page={page} />);
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Oplanerat strömavbrott – Ellevio');
-    expect(screen.getByText('Ny beräknad sluttid 16:30, tidigare 14:00').closest('p')?.textContent).toBe('Förlängd Ny beräknad sluttid 16:30, tidigare 14:00');
+    expect(screen.getByText('Ny beräknad sluttid 16:30, tidigare 14:00').closest('p')?.textContent).toBe('Förlängd · Ny beräknad sluttid 16:30, tidigare 14:00');
     expect(screen.getByText('Registrerat 13:10')).toBeTruthy();
     const facts = screen.getByRole('region', { name: 'Meddelande från källan' });
     expect(within(facts).getByText('Beräknad sluttid').nextElementSibling?.textContent).toBe('16:30');

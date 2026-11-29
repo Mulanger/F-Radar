@@ -85,7 +85,7 @@
 }
 .formTight .toggle { right: 5px; }
 .toggle:hover { background: #f3f4f2; color: #14171a; }
-.toggle:focus-visible { outline: 2px solid oklch(0.6 0.1 225); outline-offset: 0; }
+.toggle:focus-visible { outline: 2px solid #14171a; outline-offset: 0; }
 .toggle path.slash { transition: opacity 0.15s; }
 
 .error { font-size: 12.5px; line-height: 1.4; color: oklch(0.57 0.19 27); }
@@ -154,7 +154,7 @@
 .box svg { opacity: 0; transition: opacity 0.15s; }
 .checkInput:checked + .box { background: #14171a; border-color: #14171a; }
 .checkInput:checked + .box svg { opacity: 1; }
-.checkInput:focus-visible + .box { outline: 2px solid oklch(0.6 0.1 225); outline-offset: 2px; }
+.checkInput:focus-visible + .box { outline: 2px solid #14171a; outline-offset: 2px; }
 .checkInput[aria-invalid='true'] + .box { border-color: oklch(0.57 0.19 27); }
 .checkError { padding-left: 28px; }
 
@@ -200,7 +200,7 @@
 .submit:active { transform: scale(0.99); }
 .submit:disabled { cursor: default; }
 .submit:disabled:hover { background: #14171a; }
-.submit:focus-visible { outline: 2px solid oklch(0.6 0.1 225); outline-offset: 3px; }
+.submit:focus-visible { outline: 2px solid #14171a; outline-offset: 3px; }
 
 .spinner {
   width: 16px;

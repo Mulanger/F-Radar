@@ -170,7 +170,7 @@
   font-size: 16px;
 }
 
-.form :is(input, select):focus-visible { outline: 2px solid #2a687f; outline-offset: 2px; }
+.form :is(input, select):focus-visible { outline: 2px solid #14171a; outline-offset: 2px; }
 .fields { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
 .formActions { display: flex; gap: 8px; flex-wrap: wrap; }
 

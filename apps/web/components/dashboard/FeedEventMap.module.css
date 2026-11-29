@@ -25,7 +25,7 @@
   color: #8e969d;
 }
 .mapButton:focus-visible {
-  outline: 2px solid #4a86c5;
+  outline: 2px solid #14171a;
   outline-offset: 2px;
 }
 .mapButton:active {
@@ -50,4 +50,4 @@
 .retry, .close { min-height: 36px; padding: 0 14px; border-radius: 18px; font: inherit; font-size: 13px; cursor: pointer; }
 .retry { border: 0; background: #14171a; color: #fff; }
 .close { border: 1px solid rgba(20, 23, 26, 0.18); background: #fff; color: #14171a; }
-.retry:focus-visible, .close:focus-visible { outline: 2px solid #4a86c5; outline-offset: 2px; }
+.retry:focus-visible, .close:focus-visible { outline: 2px solid #14171a; outline-offset: 2px; }

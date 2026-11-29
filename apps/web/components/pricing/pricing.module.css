@@ -245,7 +245,7 @@
   border: 1.5px solid rgba(0, 0, 0, 0.1); background: #fafaf9; cursor: pointer; font: inherit; color: #121417;
 }
 .radioCard:has(input:checked) { border-color: #15181b; background: #ffffff; }
-.radioCard:has(input:focus-visible) { outline: 2px solid oklch(0.6 0.1 225); outline-offset: 2px; }
+.radioCard:has(input:focus-visible) { outline: 2px solid #14171a; outline-offset: 2px; }
 .radioCard input { position: absolute; opacity: 0; pointer-events: none; }
 .radioRing { flex: none; margin-top: 1px; width: 18px; height: 18px; border-radius: 999px; border: 1.5px solid rgba(0, 0, 0, 0.25); display: flex; align-items: center; justify-content: center; background: #ffffff; }
 .radioCard:has(input:checked) .radioRing { border-color: #15181b; }
@@ -266,7 +266,7 @@
 .checkbox svg { visibility: hidden; }
 .agree:has(input:checked) .checkbox { border-color: #15181b; background: #15181b; }
 .agree:has(input:checked) .checkbox svg { visibility: visible; }
-.agree:has(input:focus-visible) .checkbox { outline: 2px solid oklch(0.6 0.1 225); outline-offset: 2px; }
+.agree:has(input:focus-visible) .checkbox { outline: 2px solid #14171a; outline-offset: 2px; }
 .underline { text-decoration: underline; text-underline-offset: 3px; }
 .submit { height: 52px; width: 100%; font-size: 16px; transition: background 0.2s, opacity 0.15s; }
 .submit:disabled { opacity: 0.32; cursor: not-allowed; }

@@ -73,7 +73,7 @@ export function MobileAlerts() {
     <div className={styles.feedViews} role="group" aria-label="Visa händelser">
       {VIEWS.map((v) => (
         <button key={v.id} type="button" aria-pressed={view === v.id} onClick={() => setView(v.id)}>
-          {v.label}{v.id !== 'all' && counts[v.id] > 0 ? <span>{counts[v.id]}</span> : null}
+          {v.label}<span>{counts[v.id]}</span>
         </button>
       ))}
     </div>
@@ -81,7 +81,7 @@ export function MobileAlerts() {
       <div
         key={`${group}:${view}`}
         ref={feedRef}
-        className={`${styles.surface} ${styles.list} ${styles.scrollList} ${styles.alertsFeed}`}
+        className={`${styles.surface} ${styles.list} ${styles.feedList} ${styles.scrollList} ${styles.alertsFeed}`}
         role={n > 0 ? 'region' : undefined}
         aria-label={n > 0 ? `Händelser, ${n} st` : undefined}
         tabIndex={n > 0 ? 0 : undefined}

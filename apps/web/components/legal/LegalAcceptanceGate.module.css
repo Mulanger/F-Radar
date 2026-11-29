@@ -24,4 +24,4 @@
 .primary { border: 0; background: #14171a; color: #ffffff; }
 .primary:disabled { opacity: 0.6; cursor: default; }
 .secondary { border: 1px solid rgba(20, 23, 26, 0.12); background: #ffffff; color: #14171a; }
-.primary:focus-visible, .secondary:focus-visible, .consent input:focus-visible { outline: 2px solid oklch(0.6 0.1 225); outline-offset: 2px; }
+.primary:focus-visible, .secondary:focus-visible, .consent input:focus-visible { outline: 2px solid #14171a; outline-offset: 2px; }

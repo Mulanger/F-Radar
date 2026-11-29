@@ -50,6 +50,7 @@ export function FeedCard({ rows, acks, onMap, isTrafficUnread, from, mobile = fa
   const pending = acks ? rows.filter((r) => r.ackRequired && !acks.ackedAt(r)).length : 0;
   const confirmed = acks ? rows.filter((r) => r.ackRequired && acks.ackedAt(r)).length : 0;
   const phase = first.phase === 'upcoming' && first.sourceId !== 'utility_outages' ? 'Kommande' : first.phase ? PHASE[first.phase] : null;
+  const when = [first.notice, phase].filter(Boolean).join(' · ');
   const hasActions = (acks && rows.some((r) => r.ackRequired)) || (!many && !!onMap && !!first.mapEventId);
   const propertyLink = (r: OverviewFeedRow) => <DashboardLink className={styles.property} href={propertyHref(basePath, r.propertyId, from)}>{r.prop}</DashboardLink>;
 
@@ -65,13 +66,13 @@ export function FeedCard({ rows, acks, onMap, isTrafficUnread, from, mobile = fa
         <h3 className={styles.title}>
           <DashboardLink className={styles.open} href={href}>{first.title}</DashboardLink>
         </h3>
-        {first.change && <p className={styles.change}><strong>{first.change.label}</strong> {first.change.text}</p>}
+        {first.change && <p className={styles.change}><strong>{first.change.label}</strong> · <span>{first.change.text}</span></p>}
         <div className={styles.meta}>
           <span className={styles.source}>{first.src}</span>
           {many ? <span>{rows.length} fastigheter</span> : propertyLink(first)}
-          {first.notice && <span>· {first.notice}</span>}
-          {phase && <span>· {phase}</span>}
         </div>
+        {/* Own line, so a wrapped line never starts with a lone "·". */}
+        {when && <p className={styles.when}>{when}</p>}
         {many && (
           <button type="button" className={styles.toggle} aria-expanded={open} aria-controls={listId} onClick={() => setOpen((o) => !o)}>
             {open ? 'Dölj fastigheter' : `Visa fastigheter (${rows.length})`}

@@ -154,7 +154,7 @@
 }
 
 .recordHeader:hover, .record[data-open='true'] .recordHeader { background: #f8f9f7; }
-.recordSummary:focus-visible { outline: 2px solid #337172; outline-offset: -3px; }
+.recordSummary:focus-visible { outline: 2px solid #14171a; outline-offset: -3px; }
 .textButton.recordUndo { justify-self: start; min-height: 36px; padding-inline: 7px; }
 .recordTitle { display: flex; flex-direction: column; gap: 4px; }
 .recordTitle strong { font-weight: 600; }

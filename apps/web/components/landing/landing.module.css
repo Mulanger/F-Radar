@@ -30,7 +30,7 @@
 
 .root a:focus-visible,
 .root button:focus-visible {
-  outline: 2px solid oklch(0.6 0.1 225);
+  outline: 2px solid #14171a;
   outline-offset: 2px;
 }
 
