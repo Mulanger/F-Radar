@@ -92,6 +92,24 @@ export function registerMonitoringRoutes(app: FastifyInstance, deps: MonitoringR
     return page;
   });
 
+  // The page behind one feed row (handelseflode-granskning.md, Fas 1): a card's headline opens exactly
+  // the notice it shows, also for a row whose source event has been removed or that has none.
+  app.get('/v1/events/by-change/:changeId', { preHandler: deps.requireOrg }, async (req) => {
+    const { changeId } = z.object({ changeId: z.string().regex(/^(chg-)?\d{1,18}$/).transform((s) => s.replace(/^chg-/, '')) }).parse(req.params);
+    const r = await svc().eventByChange(orgContext(req), changeId);
+    if (!r) throw new HttpProblem(404, 'Event not found');
+    return r;
+  });
+
+  // The person opened this version of the event: read on all their devices (Fas 2). A newer version stays unread.
+  app.post('/v1/events/:eventId/read', { preHandler: deps.requireOrg }, async (req, reply) => {
+    const { eventId } = EventIdParamSchema.parse(req.params);
+    const { version } = z.object({ version: z.number().int().positive().max(1_000_000) }).parse(req.body);
+    const read = await svc().markEventRead(orgContext(req), eventId, version);
+    if (read === null) throw new HttpProblem(404, 'Event not found');
+    return reply.send({ eventId, version: read });
+  });
+
   app.get('/v1/events/links/:key', { preHandler: deps.requireOrg }, async (req) => {
     const { key } = z.object({ key: z.string().regex(/^[0-9a-f]{16}$/) }).parse(req.params);
     const id = await svc().eventByLinkKey(orgContext(req), key);

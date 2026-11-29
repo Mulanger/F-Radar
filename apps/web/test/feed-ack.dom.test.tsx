@@ -6,7 +6,7 @@ import { demoPortfolio } from '@fastighetsradar/domain/fixtures';
 import type { Portfolio, PropertySnapshot } from '@fastighetsradar/domain';
 import { buildOverviewVM } from '@/lib/view-models/overview';
 import { AlertFeed } from '@/components/dashboard/AlertFeed';
-import feedStyles from '@/components/dashboard/FeedRows.module.css';
+import cardStyles from '@/components/dashboard/FeedCard.module.css';
 import { UpcomingPanel } from '@/components/upcoming/UpcomingPanel';
 import { MobileAlerts } from '@/components/mobile/MobileAlerts';
 import { DemoAcknowledgementHistory, DemoAcknowledgementProvider } from '@/components/acknowledgements/DemoAcknowledgements';
@@ -27,7 +27,7 @@ const vm = buildOverviewVM(demoPortfolio, ui);
 const vma = vm.feed.find((f) => f.title.startsWith('VMA'))!;
 
 describe('traffic updates in the feed', () => {
-  it.each(['desktop', 'mobile'])('clears only the opened traffic revision on %s', async (device) => {
+  it.each(['desktop', 'mobile'])('reads only the opened traffic revision on %s – the update label stays, "Oläst" goes', async (device) => {
     const existing = demoPortfolio.properties[0]!;
     const propertyId = existing.property.id;
     const eventId = 'trafikverket-e14';
@@ -48,15 +48,19 @@ describe('traffic updates in the feed', () => {
     const view = () => device === 'mobile' ? <MobileAlerts /> : <AlertFeed vm={buildOverviewVM(activePortfolio, ui)} isDemo={false} onOpen={mocks.openProperty} />;
     const { rerender } = render(view());
     expect(screen.getAllByText('Uppdaterad')).toHaveLength(1);
+    expect(screen.getAllByText('Oläst')).toHaveLength(1);
     expect(fetchEvent).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText('Ny: Olycka på E14'));
+    // The headline opens the notice's page; the map button shows the place on the dashboard.
+    expect(screen.getByRole('link', { name: 'Ny: Olycka på E14' }).getAttribute('href')).toContain(`/alerts/${eventId}?besked=chg-3`);
+    fireEvent.click(screen.getByRole('button', { name: 'Visa på karta: Ny: Olycka på E14' }));
     expect(fetchEvent).toHaveBeenCalledWith(`/api/app/properties/${propertyId}/event-map/${eventId}`, expect.objectContaining({ cache: 'no-store' }));
     expect((await screen.findByRole('region', { name: 'Beskrivning' })).textContent).toBe(description);
-    expect(screen.queryByText('Uppdaterad')).toBeNull();
+    expect(screen.queryByText('Oläst')).toBeNull();
+    expect(screen.getAllByText('Uppdaterad')).toHaveLength(1);
     expect(fetchEvent).toHaveBeenCalledWith('/api/app/feed/reads', expect.objectContaining({ method: 'POST', body: JSON.stringify({ changeId: 'chg-2' }) }));
     activePortfolio = { ...activePortfolio, feed: activePortfolio.feed.map(item => ({ ...item, unreadUpdateId: 'chg-4' })) };
     rerender(view());
-    expect(screen.getAllByText('Uppdaterad')).toHaveLength(1);
+    expect(screen.getAllByText('Oläst')).toHaveLength(1);
   });
 });
 
@@ -73,21 +77,18 @@ describe('kvittering i händelseflödet', () => {
     const separate = { ...row, id: 'chg-73', propertyId: properties[2]!.property.id, eventId: undefined, eventGroupId: undefined };
     activePortfolio = { ...demoPortfolio, properties, feed: [row, same, separate] };
     mocks.mode = 'live';
-    const { container } = render(device === 'mobile' ? <MobileAlerts /> : <AlertFeed vm={buildOverviewVM(activePortfolio, ui)} isDemo={false} onOpen={mocks.openProperty} />);
-    expect(screen.getAllByText('Strömavbrott')).toHaveLength(2);
+    render(device === 'mobile' ? <MobileAlerts /> : <AlertFeed vm={buildOverviewVM(activePortfolio, ui)} isDemo={false} onOpen={mocks.openProperty} />);
+    expect(screen.getAllByRole('link', { name: 'Strömavbrott' })).toHaveLength(2);
     expect(screen.queryByText('Uppdaterad')).toBeNull();
-    const group = container.querySelector('details')!;
-    const summary = group.querySelector('summary')!;
-    expect(summary.textContent).toContain('2 berörda fastigheter');
-    if (device === 'desktop') {
-      expect(summary.classList.contains(feedStyles.row)).toBe(true);
-      expect(group.parentElement?.querySelector('[role="button"]')?.classList.contains(feedStyles.row)).toBe(true);
-    } else {
-      expect(group.classList.contains(feedStyles.mobileGroup)).toBe(true);
-    }
+    const group = screen.getAllByRole('article').find((a) => a.textContent?.includes('2 fastigheter'))!;
+    expect(group.classList.contains(cardStyles.mobile)).toBe(device === 'mobile');
+    // The headline opens the event's page at the row that was clicked.
+    expect(within(group).getByRole('link', { name: 'Strömavbrott' }).getAttribute('href')).toContain('/alerts/one-power-outage?besked=chg-71');
     // The property rows are rendered when the card is opened (a county warning names hundreds: Fas 2).
     expect(group.querySelectorAll('li')).toHaveLength(0);
-    fireEvent.click(summary);
+    const toggle = within(group).getByRole('button', { name: 'Visa fastigheter (2)' });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     const list = await within(group).findByRole('list', { name: 'Berörda fastigheter' });
     expect(list.tabIndex).toBe(0);
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
@@ -108,12 +109,12 @@ describe('kvittering i händelseflödet', () => {
       return Response.json({ changes: changeIds.map((changeId) => ({ changeId, at: acknowledged ? publishedAt : null })) });
     });
     vi.stubGlobal('fetch', save);
-    const { container } = render(device === 'mobile' ? <MobileAlerts /> : <AlertFeed vm={buildOverviewVM(activePortfolio, ui)} isDemo={false} onOpen={mocks.openProperty} />);
-    const group = container.querySelector('details')!;
-    const summary = group.querySelector('summary')!;
+    render(device === 'mobile' ? <MobileAlerts /> : <AlertFeed vm={buildOverviewVM(activePortfolio, ui)} isDemo={false} onOpen={mocks.openProperty} />);
+    const summary = screen.getAllByRole('article').find((a) => a.textContent?.includes('4 fastigheter'))!;
     expect(summary.textContent).toContain('3 att kvittera');
     fireEvent.click(within(summary).getByRole('button', { name: 'Kvittera alla 3: Orange varning: Vind' }));
-    expect(group.open).toBe(false); // the button does not toggle the card
+    // The button does not open the card.
+    expect(within(summary).getByRole('button', { name: 'Visa fastigheter (4)' }).getAttribute('aria-expanded')).toBe('false');
     await vi.waitFor(() => expect(summary.textContent).toContain('4 av 4 kvitterade'));
     expect(save).toHaveBeenCalledTimes(1);
     expect(save).toHaveBeenCalledWith('/api/app/feed/acknowledgements/batch', expect.objectContaining({
@@ -146,16 +147,15 @@ describe('kvittering i händelseflödet', () => {
     mocks.mode = 'live';
     const save = vi.fn().mockResolvedValue(Response.json({ changeId: 'chg-51', at: publishedAt }));
     vi.stubGlobal('fetch', save);
-    const { container } = render(device === 'mobile' ? <MobileAlerts /> : <AlertFeed vm={buildOverviewVM(activePortfolio, ui)} isDemo={false} onOpen={mocks.openProperty} />);
-    const group = container.querySelector('details')!;
-    const summary = group.querySelector('summary')!;
-    expect(container.querySelectorAll('details')).toHaveLength(1);
-    expect(screen.getAllByText('Snöfall')).toHaveLength(3);
-    expect(group.open).toBe(false);
-    expect(summary.textContent).toContain('4 berörda fastigheter');
+    render(device === 'mobile' ? <MobileAlerts /> : <AlertFeed vm={buildOverviewVM(activePortfolio, ui)} isDemo={false} onOpen={mocks.openProperty} />);
+    const groups = screen.getAllByRole('article').filter((a) => a.textContent?.includes('fastigheter'));
+    expect(groups).toHaveLength(1);
+    const group = groups[0]!;
+    const summary = group;
+    expect(screen.getAllByRole('link', { name: 'Snöfall' })).toHaveLength(3);
+    expect(summary.textContent).toContain('4 fastigheter');
     expect(summary.textContent).toContain('2 att kvittera');
-    fireEvent.click(summary);
-    expect(group.open).toBe(true);
+    fireEvent.click(within(group).getByRole('button', { name: 'Visa fastigheter (4)' }));
     await vi.waitFor(() => expect(group.querySelectorAll('li')).toHaveLength(4));
     fireEvent.click(within(group).getByRole('button', { name: `Kvittera: Snöfall · ${properties[0]!.property.name}` }));
     await vi.waitFor(() => expect(within(summary).getByText('1 att kvittera')).toBeTruthy());
@@ -190,10 +190,13 @@ describe('kvittering i händelseflödet', () => {
   });
 
   it('asks to acknowledge warnings, VMA and outages only, and counts what is left', () => {
-    expect(vm.feed.filter((f) => f.ackRequired).map((f) => f.src)).toEqual(['SMHI', 'Krisinformation', 'Ellevio']);
+    expect(vm.feed.filter((f) => f.ackRequired).map((f) => f.src)).toEqual(['SMHI', 'Ellevio', 'Ellevio', 'Stockholm Vatten och Avfall', 'Krisinformation', 'Ellevio']);
     render(<AlertFeed vm={vm} isDemo onOpen={mocks.openProperty} />);
+    // One card for the outage over three houses, one button each for the others.
     expect(screen.getAllByRole('button', { name: /^Kvittera: / })).toHaveLength(3);
-    expect(screen.getByRole('status').textContent).toBe('3 att kvittera');
+    expect(screen.getAllByRole('button', { name: /^Kvittera alla 3: / })).toHaveLength(1);
+    // Different houses are counted once (handelseflode-granskning.md, Fas 1).
+    expect(screen.getByRole('status').textContent).toBe('4 att kvittera · 6 fastigheter');
   });
 
   it('acknowledges without opening the property and shows a read-only status in the feed', () => {
@@ -201,7 +204,7 @@ describe('kvittering i händelseflödet', () => {
     fireEvent.click(screen.getByRole('button', { name: `Kvittera: ${vma.title}` }));
     expect(mocks.openProperty).not.toHaveBeenCalled();
     expect(screen.getByText('Kvitterad', { exact: false }).tagName).toBe('SPAN');
-    expect(screen.getByRole('status').textContent).toBe('2 att kvittera');
+    expect(screen.getByRole('status').textContent).toBe('3 att kvittera · 5 fastigheter');
     expect(screen.queryByRole('button', { name: /Ångra kvittering/ })).toBeNull();
   });
 
@@ -240,11 +243,11 @@ describe('kvittering i händelseflödet', () => {
     const feed = within(screen.getByRole('region', { name: 'Händelseflöde' }));
     const scroll = feed.getByRole('region', { name: 'Händelser, 10 st' });
     expect(scroll.tabIndex).toBe(0);
-    expect(within(scroll).getAllByRole('link')).toHaveLength(10);
+    expect(within(scroll).getAllByRole('article')).toHaveLength(10);
 
     activePortfolio = { ...activePortfolio, feed: events.slice(0, 6) };
     view.rerender(<MobileAlerts />);
-    expect(within(feed.getByRole('region', { name: 'Händelser, 6 st' })).getAllByRole('link')).toHaveLength(6);
+    expect(within(feed.getByRole('region', { name: 'Händelser, 6 st' })).getAllByRole('article')).toHaveLength(6);
   });
 
   it('keeps the event time separate on mobile and restores the Larm row when undone from history', async () => {
@@ -257,7 +260,9 @@ describe('kvittering i händelseflödet', () => {
     fireEvent.click(within(feed).getByRole('button', { name: `Kvittera: ${vma.title}` }));
     const eventTime = within(feed).getByText('igår 13:20');
     const status = within(feed).getByText('Kvitterad', { exact: false });
-    expect(eventTime.closest('a')?.contains(status)).toBe(false);
+    // Neither the time nor the acknowledgement is part of the headline link.
+    expect(eventTime.closest('a')).toBeNull();
+    expect(status.closest('a')).toBeNull();
     expect(status.querySelector('time')?.getAttribute('datetime')).toBeTruthy();
     expect(within(feed).queryByRole('button', { name: /Ångra kvittering/ })).toBeNull();
     const history = screen.getByRole('region', { name: 'Kvitteringar' });

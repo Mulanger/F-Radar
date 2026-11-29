@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  instructionChanged,
   isPositionConfirmed,
   matchAddressList,
   type OutageAddress,
@@ -17,7 +18,7 @@ import {
 } from '@fastighetsradar/domain';
 import { OFFERED_UTILITIES_SQL } from './utility-visibility';
 import type { Queryable } from './migrations';
-import type { MatchChange } from './monitoring';
+import { captureEventRevisions, type MatchChange } from './monitoring';
 
 /**
  * Storage, lifecycle and per-property matching for grid operators' outages
@@ -81,10 +82,26 @@ const round = (iso: string | null, minutes: number) => {
 };
 
 /** Material version of an outage (see module doc). */
-export function outageVersionHash(o: Pick<UtilityOutageInput, 'utility' | 'kind' | 'state' | 'plannedStart' | 'plannedEnd' | 'estimatedRestore' | 'noticeKind'>): string {
+export function outageVersionHash(o: Pick<UtilityOutageInput, 'utility' | 'kind' | 'state' | 'plannedStart' | 'plannedEnd' | 'estimatedRestore' | 'noticeKind'> & { instructionRev?: number }): string {
   return createHash('sha1')
-    .update(JSON.stringify(['uo1', o.utility, o.kind, o.state, round(o.plannedStart, 15), round(o.plannedEnd, 15), round(o.estimatedRestore, 30), ...(o.noticeKind && o.noticeKind !== 'outage' ? [o.noticeKind] : [])]))
+    .update(JSON.stringify(['uo1', o.utility, o.kind, o.state, round(o.plannedStart, 15), round(o.plannedEnd, 15), round(o.estimatedRestore, 30),
+      ...(o.noticeKind && o.noticeKind !== 'outage' ? [o.noticeKind] : []),
+      // A changed water/sewage instruction is a new version (handelseflode-granskning.md, Fas 2). Zero
+      // for every outage stored before the rule, so their versions stay as they were.
+      ...(o.instructionRev ? [`text${o.instructionRev}`] : [])]))
     .digest('hex');
+}
+
+/**
+ * The instruction a water/sewage version was based on, carried in `extra` between polls: a spelling
+ * fix updates the text in place, a changed instruction (`instructionChanged`) bumps `instructionRev`.
+ */
+interface InstructionState { rev: number; basis: string | null }
+export function nextInstruction(prev: (InstructionState & { text: string | null }) | undefined, o: Pick<UtilityOutageInput, 'utility' | 'operatorText'>): InstructionState {
+  if (o.utility !== 'water') return { rev: 0, basis: null };
+  if (!prev) return { rev: 0, basis: o.operatorText };
+  const basis = prev.basis ?? prev.text;
+  return instructionChanged(basis, o.operatorText) ? { rev: prev.rev + 1, basis: o.operatorText } : { rev: prev.rev, basis };
 }
 
 /** Event-level severity (the per-property severity is computed during matching). */
@@ -120,8 +137,20 @@ export async function storeUtilityOutages(db: Queryable, operatorId: string, all
   const cutoff = now.getTime() - OUTAGE_RETENTION_DAYS * 86_400_000;
   const outages = all.filter((o) => o.state !== 'restored' || !o.restoredAt || Date.parse(o.restoredAt) >= cutoff);
   for (let i = 0; i < outages.length; i += 100) {
-    const chunk = outages.slice(i, i + 100).map((o) => {
+    const slice = outages.slice(i, i + 100);
+    const water = slice.filter((o) => o.utility === 'water').map((o) => o.externalId);
+    const { rows: prevText } = water.length
+      ? await db.query<{ external_id: string; text: string | null; rev: number | null; basis: string | null }>(
+        `SELECT e.external_id, u.operator_text AS text, (e.extra->>'instructionRev')::int AS rev, e.extra->>'instructionBasis' AS basis
+           FROM source_events e JOIN utility_outages u ON u.event_id = e.id
+          WHERE e.source_id = '${UTILITY_OUTAGE_SOURCE}' AND e.external_id = ANY($1::text[])`,
+        [water],
+      )
+      : { rows: [] };
+    const previous = new Map(prevText.map((r) => [r.external_id, { text: r.text, rev: r.rev ?? 0, basis: r.basis }]));
+    const chunk = slice.map((o) => {
       const ended = ENDED.includes(o.state);
+      const instruction = nextInstruction(previous.get(o.externalId), o);
       return {
         external_id: o.externalId,
         category: o.utility === 'electricity' ? 'Power' : o.utility === 'water' ? 'WaterSupply' : 'Heating',
@@ -137,8 +166,11 @@ export async function storeUtilityOutages(db: Queryable, operatorId: string, all
         ended_reason: ended ? (o.state === 'restored' ? 'restored' : 'withdrawn') : null,
         source_url: o.sourceUrl,
         attribution: o.attribution,
-        extra: { operatorId: o.operatorId, operatorName: o.operatorName, utility: o.utility, noticeKind: o.noticeKind ?? 'outage', ...(o.addressArea ? { addressArea: o.addressArea } : {}) },
-        version_hash: outageVersionHash(o),
+        extra: {
+          operatorId: o.operatorId, operatorName: o.operatorName, utility: o.utility, noticeKind: o.noticeKind ?? 'outage', ...(o.addressArea ? { addressArea: o.addressArea } : {}),
+          ...(o.utility === 'water' ? { instructionRev: instruction.rev, instructionBasis: instruction.basis?.slice(0, 4000) ?? null } : {}),
+        },
+        version_hash: outageVersionHash({ ...o, instructionRev: instruction.rev }),
         // utility_outages
         operator_id: o.operatorId,
         utility: o.utility,
@@ -232,6 +264,7 @@ export async function storeUtilityOutages(db: Queryable, operatorId: string, all
     }
   }
   if (complete) result.endedMissing = await countMissingAndEnd(db, operatorId, all.map((o) => o.externalId), opts.reportsRestored, opts.utilities);
+  if (result.inserted || result.updated || result.restored || result.endedMissing) await captureEventRevisions(db, [UTILITY_OUTAGE_SOURCE]);
   return result;
 }
 
@@ -244,8 +277,9 @@ async function countMissingAndEnd(db: Queryable, operatorId: string, seen: strin
         AND ($3::text[] IS NULL OR u.utility = ANY($3::text[]))`,
     [operatorId, seen, utilities ?? null],
   );
-  const { rows } = await db.query<{ id: string; utility: UtilityKind; notice_kind: UtilityNoticeKind; kind: OutageKind; state: OutageState; planned_start: Date | null; planned_end: Date | null; operator_name: string | null }>(
-    `SELECT e.id, u.utility, u.notice_kind, u.kind, u.state, u.planned_start, u.planned_end, e.extra->>'operatorName' AS operator_name
+  const { rows } = await db.query<{ id: string; utility: UtilityKind; notice_kind: UtilityNoticeKind; kind: OutageKind; state: OutageState; planned_start: Date | null; planned_end: Date | null; operator_name: string | null; instruction_rev: number | null }>(
+    `SELECT e.id, u.utility, u.notice_kind, u.kind, u.state, u.planned_start, u.planned_end, e.extra->>'operatorName' AS operator_name,
+            (e.extra->>'instructionRev')::int AS instruction_rev
        FROM utility_outages u JOIN source_events e ON e.id = u.event_id
       WHERE u.operator_id = $1 AND e.status = 'active' AND u.missing_polls >= $2
         AND ($3::text[] IS NULL OR u.utility = ANY($3::text[]))`,
@@ -258,7 +292,7 @@ async function countMissingAndEnd(db: Queryable, operatorId: string, seen: strin
     // ("troligen tillbaka"). Planned work that never started, and notices of unknown state, are withdrawn.
     const inferred = !reportsRestored && r.notice_kind !== 'boil_water' && r.state !== 'upcoming' && r.state !== 'unknown';
     const state: OutageState = inferred ? 'restored' : 'withdrawn';
-    const o = { utility: r.utility, noticeKind: r.notice_kind, kind: r.kind, state, plannedStart: r.planned_start?.toISOString() ?? null, plannedEnd: r.planned_end?.toISOString() ?? null, estimatedRestore: null };
+    const o = { utility: r.utility, noticeKind: r.notice_kind, kind: r.kind, state, plannedStart: r.planned_start?.toISOString() ?? null, plannedEnd: r.planned_end?.toISOString() ?? null, estimatedRestore: null, instructionRev: r.instruction_rev ?? 0 };
     await db.query(
       `WITH u AS (UPDATE utility_outages SET state = $2, restored_inferred = $5, updated_at = now() WHERE event_id = $1 RETURNING 1)
        UPDATE source_events SET status = 'ended', ended_reason = 'missing_from_feed', ended_at = now(),
@@ -346,6 +380,8 @@ const key = (p: string, e: string) => `${p}|${e}`;
  */
 export async function rematchUtilityOutages(db: Queryable, options: { organizationId?: string } = {}): Promise<MatchChange[]> {
   const org = options.organizationId ?? null;
+  // Completes a collection that stopped before its versions were copied (idempotent).
+  await captureEventRevisions(db, [UTILITY_OUTAGE_SOURCE]);
   const { rows: cand } = await db.query<CandidateRow>(
     `WITH props AS (
        SELECT p.id, p.organization_id, p.location, p.geocode_precision, p.position_source FROM properties p
@@ -382,7 +418,7 @@ export async function rematchUtilityOutages(db: Queryable, options: { organizati
     [org],
   );
   const old = new Map(existing.map((m) => [key(m.property_id, m.event_id), m]));
-  const changes: Array<{ organization_id: string; property_id: string; event_id: string; change_type: MatchChange['changeType']; severity: string; headline: string; dedup_key: string }> = [];
+  const changes: Array<{ organization_id: string; property_id: string; event_id: string; change_type: MatchChange['changeType']; severity: string; headline: string; dedup_key: string; event_version: number }> = [];
   const upserts: Array<{ property_id: string; event_id: string; organization_id: string; match_method: string; distance_m: number | null; version: number; effective_severity: string | null }> = [];
   const seen = new Set<string>();
 
@@ -420,6 +456,7 @@ export async function rematchUtilityOutages(db: Queryable, options: { organizati
       // "Strömmen är tillbaka …" needs no position caveat; area-level rows keep theirs (where it applied).
       headline: (ended && level !== 'area' ? c.headline : outageFeedTitle(c.headline, level, c.match_method, c.place_label, c.notice_kind)).slice(0, 500),
       dedup_key: `${c.property_id}:${c.event_id}:v${c.version}:${level}`,
+      event_version: c.version,
     });
   }
 
@@ -435,8 +472,14 @@ export async function rematchUtilityOutages(db: Queryable, options: { organizati
       severity: 'info',
       headline: `Avbrottsområdet omfattar inte längre fastigheten (${g.operator_name ?? 'nätbolaget'})`,
       dedup_key: `${g.property_id}:${g.event_id}:v${g.matched_version}:gone`,
+      event_version: g.matched_version,
     });
   }
+
+  // Feed rows are written BEFORE the matches that record them as handled (handelseflode-granskning.md,
+  // Fas 2): if the run stops in between, the next run still sees the version as new and writes the
+  // same rows again, which the unique dedup_key turns into no-ops – nothing lost, nothing doubled.
+  const written = changes.length ? await insertOutageChanges(db, changes) : [];
 
   if (gone.length) {
     await db.query(
@@ -456,17 +499,24 @@ export async function rematchUtilityOutages(db: Queryable, options: { organizati
       [JSON.stringify(upserts.slice(i, i + 500))],
     );
   }
-  if (!changes.length) return [];
-  const { rows } = await db.query<{ organization_id: string; property_id: string; change_type: MatchChange['changeType'] }>(
-    `INSERT INTO monitoring_changes (organization_id, property_id, event_id, source_id, change_type, data_class, severity, headline, dedup_key)
-     SELECT x.organization_id, x.property_id, x.event_id, '${UTILITY_OUTAGE_SOURCE}', x.change_type, 'UTILITY_OUTAGE', x.severity, x.headline, x.dedup_key
-       FROM jsonb_to_recordset($1::jsonb) AS x(organization_id uuid, property_id uuid, event_id uuid, change_type text, severity text,
-            headline text, dedup_key text)
-     ON CONFLICT (dedup_key) DO NOTHING
-     RETURNING organization_id, property_id, change_type`,
-    [JSON.stringify(changes)],
-  );
-  return rows.map((r) => ({ organizationId: r.organization_id, propertyId: r.property_id, sourceId: UTILITY_OUTAGE_SOURCE, changeType: r.change_type }));
+  return written;
+}
+
+async function insertOutageChanges(db: Queryable, changes: Array<{ dedup_key: string }>): Promise<MatchChange[]> {
+  const out: MatchChange[] = [];
+  for (let i = 0; i < changes.length; i += 1000) {
+    const { rows } = await db.query<{ organization_id: string; property_id: string; change_type: MatchChange['changeType'] }>(
+      `INSERT INTO monitoring_changes (organization_id, property_id, event_id, source_id, change_type, data_class, severity, headline, dedup_key, event_version)
+       SELECT x.organization_id, x.property_id, x.event_id, '${UTILITY_OUTAGE_SOURCE}', x.change_type, 'UTILITY_OUTAGE', x.severity, x.headline, x.dedup_key, x.event_version
+         FROM jsonb_to_recordset($1::jsonb) AS x(organization_id uuid, property_id uuid, event_id uuid, change_type text, severity text,
+              headline text, dedup_key text, event_version integer)
+       ON CONFLICT (dedup_key) DO NOTHING
+       RETURNING organization_id, property_id, change_type`,
+      [JSON.stringify(changes.slice(i, i + 1000))],
+    );
+    out.push(...rows.map((r) => ({ organizationId: r.organization_id, propertyId: r.property_id, sourceId: UTILITY_OUTAGE_SOURCE, changeType: r.change_type })));
+  }
+  return out;
 }
 
 /* ------------------------------------------------------------------ */

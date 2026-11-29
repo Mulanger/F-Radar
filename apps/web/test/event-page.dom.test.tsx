@@ -14,12 +14,13 @@ import { EVENT_LIST_MAX, EventPageView } from '@/components/alerts/EventPage';
 const scaled = scaleDemoPortfolio(demoPortfolio, 500);
 const mocks = vi.hoisted(() => ({ refresh: vi.fn(), openProperty: vi.fn() }));
 vi.mock('next/link', () => ({ default: ({ href, ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) => <a href={href} {...props} /> }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ back: vi.fn(), refresh: mocks.refresh }), usePathname: () => '/alerts/x', useSearchParams: () => new URLSearchParams() }));
 vi.mock('@/components/maps/PortfolioMap', () => ({ PortfolioMap: ({ list }: { list: unknown[] }) => <div data-testid="map">{list.length} på kartan</div> }));
 vi.mock('@/lib/state/dashboard-state', () => ({ useDashboard: () => ({
   portfolio: scaled, mode: 'live', basePath: '', refresh: mocks.refresh, openProperty: mocks.openProperty,
   property: (id: string) => scaled.properties.find((s: PropertySnapshot) => s.property.id === id),
 }) }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); sessionStorage.clear(); });
 
 describe('demo event page', () => {
   it('names every property of the county warning once, with its official text', () => {
@@ -44,6 +45,9 @@ describe('event page', () => {
     render(<EventPageView page={page} />);
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(page.event.title);
     expect(screen.getAllByText(page.event.description!)).toHaveLength(1);
+    // On a phone the addresses come first and the map on request (handelseflode-granskning.md, Fas 3).
+    expect(screen.queryByTestId('map')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Visa på karta' }));
     expect(screen.getByTestId('map').textContent).toBe('500 på kartan');
     const list = screen.getByRole('region', { name: 'Berörda fastigheter' });
     const scrolling = within(list).getByRole('region', { name: 'Fastighetslista' });

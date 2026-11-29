@@ -14,6 +14,8 @@ export interface FeedAckRow {
   acknowledgedAt: string | null;
   /** The card (event revision) the row belongs to; rows of one event over many properties share it. */
   eventGroupKey?: string | null;
+  /** The property the row is about: a house with two notices counts once. */
+  propertyId?: string;
 }
 
 const CHECK = 'M20 6 9 17l-5-5';
@@ -33,10 +35,13 @@ export function useFeedAcks() {
 
   const ackedAt = useCallback((f: FeedAckRow): string | null => (f.id in overrides ? overrides[f.id]! : f.acknowledgedAt), [overrides]);
   const pending = (feed: FeedAckRow[]) => feed.filter((f) => f.ackRequired && !ackedAt(f)).length;
-  /** Events (cards) and properties waiting for acknowledgement. */
+  /**
+   * Events (cards) and DIFFERENT properties waiting for acknowledgement (handelseflode-granskning.md,
+   * Fas 1): two notices for the same two houses are "2 händelser · 2 fastigheter", not 4.
+   */
   const pendingEvents = (feed: FeedAckRow[]) => {
     const rows = feed.filter((f) => f.ackRequired && !ackedAt(f));
-    return { events: new Set(rows.map((f) => f.eventGroupKey ?? f.id)).size, properties: rows.length };
+    return { events: new Set(rows.map((f) => f.eventGroupKey ?? f.id)).size, properties: new Set(rows.map((f) => f.propertyId ?? f.id)).size };
   };
 
   const save = useCallback(
@@ -142,8 +147,12 @@ export function FeedAckButton({ f, acks }: { f: FeedAckRow; acks: FeedAcks }) {
   );
 }
 
-/** "Kvittera alla (300)" and, right after, "Ångra" on the card of an event over many properties. */
-export function FeedAckAllButton({ rows, acks, title }: { rows: FeedAckRow[]; acks: FeedAcks; title: string }) {
+/**
+ * "Kvittera alla (300)" and, right after, "Ångra" on the card of an event over many properties. With
+ * `narrowed` (a search or a part of the list) it says "Kvittera 8": exactly the rows shown that still
+ * wait, never the ones outside the selection (handelseflode-granskning.md, Fas 1).
+ */
+export function FeedAckAllButton({ rows, acks, title, narrowed = false }: { rows: FeedAckRow[]; acks: FeedAcks; title: string; narrowed?: boolean }) {
   const waiting = rows.filter((f) => f.ackRequired && !acks.ackedAt(f));
   const undoable = acks.lastBatch ? rows.filter((f) => acks.lastBatch!.has(f.id) && acks.ackedAt(f)) : [];
   const stop = (e: React.SyntheticEvent) => {
@@ -152,12 +161,12 @@ export function FeedAckAllButton({ rows, acks, title }: { rows: FeedAckRow[]; ac
   };
   if (waiting.length) {
     return (
-      <button type="button" className={styles.ack} aria-label={`Kvittera alla ${waiting.length}: ${title}`} disabled={waiting.some((f) => acks.isSaving(f.id))}
+      <button type="button" className={styles.ack} aria-label={narrowed ? `Kvittera ${waiting.length} ${waiting.length === 1 ? 'fastighet' : 'fastigheter'} i urvalet: ${title}` : `Kvittera alla ${waiting.length}: ${title}`} disabled={waiting.some((f) => acks.isSaving(f.id))}
         onClick={(e) => { stop(e); acks.saveMany(waiting, true); }} onKeyDown={(e) => e.stopPropagation()}>
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d={CHECK} />
         </svg>
-        Kvittera alla ({waiting.length})
+        {narrowed ? `Kvittera ${waiting.length}` : `Kvittera alla (${waiting.length})`}
       </button>
     );
   }
@@ -170,12 +179,12 @@ export function FeedAckAllButton({ rows, acks, title }: { rows: FeedAckRow[]; ac
   );
 }
 
-/** Header chip: "2 att kvittera" – events; "· 612 fastigheter" when they reach more (hidden at 0). */
+/** Header chip: "2 att kvittera" – events; "· 612 fastigheter" when they reach more houses (hidden at 0). */
 export function FeedAckCount({ n }: { n: { events: number; properties: number } }) {
   if (!n.events) return null;
   return (
     <span className={styles.count} role="status">
-      {n.events} att kvittera{n.properties > n.events ? ` · ${n.properties} fastigheter` : ''}
+      {n.events} att kvittera{n.properties > 1 && n.properties !== n.events ? ` · ${n.properties} fastigheter` : ''}
     </span>
   );
 }

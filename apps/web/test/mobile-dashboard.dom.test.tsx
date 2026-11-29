@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { demoPortfolio } from '@fastighetsradar/domain/fixtures';
 import type { PropertySnapshot } from '@fastighetsradar/domain';
-import { buildOverviewVM } from '@/lib/view-models/overview';
+import { buildOverviewVM, groupFeedRows } from '@/lib/view-models/overview';
 import { buildDetailVM } from '@/lib/view-models/detail';
 import { MobilePortfolioOverview } from '@/components/mobile/MobilePortfolioOverview';
 import { PropertyIndex } from '@/components/properties/PropertyIndex';
@@ -90,8 +90,12 @@ describe('mobile portfolio overview', () => {
     render(<MobilePortfolioOverview vm={vm} />);
     const feed = screen.getByRole('region', { name: 'Händelseflöde' });
     const status = screen.getByRole('region', { name: 'Bevakningsstatus' });
-    const feedScroll = within(feed).getByRole('region', { name: `Händelser, ${vm.feed.length} st – scrolla för fler` });
-    expect(within(feedScroll).getAllByRole('link')).toHaveLength(vm.feed.length);
+    // One card per event: the outage over three houses is one card (handelseflode-granskning.md).
+    const cards = groupFeedRows(vm.feed).length;
+    expect(cards).toBeLessThan(vm.feed.length);
+    const feedScroll = within(feed).getByRole('region', { name: `Händelser, ${cards} st – scrolla för fler` });
+    expect(within(feedScroll).getAllByRole('article')).toHaveLength(cards);
+    expect(within(feedScroll).getAllByRole('heading', { level: 3 }).every((h) => h.querySelector('a')?.getAttribute('href')?.startsWith('/demo/alerts/'))).toBe(true);
     expect(within(feed).queryByRole('button', { name: /Visa alla/ })).toBeNull();
     // Property links only; the attribution link is a separate source link.
     const statusScroll = within(status).getByRole('region', { name: 'Fastigheter, 8 st – scrolla för fler' });
@@ -121,7 +125,10 @@ describe('mobile portfolio overview', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(within(risk).queryByRole('region', { name: 'Officiella varningar' })).toBeNull();
     const feed = screen.getByRole('region', { name: 'Händelseflöde' });
-    expect(within(feed).getAllByRole('link')[0]!.getAttribute('href')).toBe(`/demo/properties/${vm.feed[0]!.propertyId}?via=overview`);
+    // The headline opens the notice, the property name the property.
+    const first = within(feed).getAllByRole('article')[0]!;
+    expect(within(first).getByRole('link', { name: vm.feed[0]!.title }).getAttribute('href')).toBe(`/demo/alerts/${vm.feed[0]!.eventId}?${new URLSearchParams({ besked: vm.feed[0]!.id, via: 'overview' })}`);
+    expect(within(first).getByRole('link', { name: vm.feed[0]!.prop }).getAttribute('href')).toBe(`/demo/properties/${vm.feed[0]!.propertyId}?via=overview`);
   });
 
   it('keeps a long warning list keyboard-scrollable with the Larm link outside the scrolling area', () => {

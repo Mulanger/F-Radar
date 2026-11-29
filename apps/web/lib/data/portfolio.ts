@@ -2,8 +2,8 @@ import 'server-only';
 import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { customerPropertySnapshot, EventPageSchema, PortfolioSchema, PropertySnapshotSchema, listPortfolio, type EventPage, type Portfolio, type PropertySnapshot } from '@fastighetsradar/domain';
-import { demoPortfolio, demoScaleSize, scaleDemoPortfolio } from '@fastighetsradar/domain/fixtures';
-import { DEMO_SIZE_COOKIE } from '../demo/size';
+import { applyDemoNotices, demoPortfolio, demoScaleSize, DEMO_NOTICE_STEPS, scaleDemoPortfolio } from '@fastighetsradar/domain/fixtures';
+import { DEMO_SIZE_COOKIE, DEMO_STEP_COOKIE, demoStepValue } from '../demo/size';
 import { demoEventPage } from '../demo/event-page';
 import { InternalApiError, internalApiJson } from '../server/internal-api';
 
@@ -32,14 +32,15 @@ export function demoEnabled(): boolean {
 }
 
 /** Scaled test portfolios are deterministic; keep the last few sizes instead of rebuilding per request. */
-const scaledDemos = new Map<number, { full: Portfolio; list: Portfolio }>();
-function demoPortfolios(size: number | null): { full: Portfolio; list: Portfolio } {
-  const key = size ?? 0;
+const scaledDemos = new Map<string, { full: Portfolio; list: Portfolio }>();
+function demoPortfolios(size: number | null, step = 0): { full: Portfolio; list: Portfolio } {
+  const key = `${size ?? 0}:${step}`;
   let entry = scaledDemos.get(key);
   if (!entry) {
-    const full = size === null ? demoPortfolio : scaleDemoPortfolio(demoPortfolio, size);
+    const scaled = size === null ? demoPortfolio : scaleDemoPortfolio(demoPortfolio, size);
+    const full = step ? { ...scaled, feed: applyDemoNotices(scaled.feed, step) } : scaled;
     entry = { full, list: listPortfolio(full) };
-    if (scaledDemos.size >= 4) scaledDemos.delete(scaledDemos.keys().next().value!);
+    if (scaledDemos.size >= 8) scaledDemos.delete(scaledDemos.keys().next().value!);
     scaledDemos.set(key, entry);
   }
   return entry;
@@ -50,6 +51,12 @@ function demoPortfolios(size: number | null): { full: Portfolio; list: Portfolio
  * Development and tests only: a production build always serves the eight-property demo, so the size
  * cookie can never make the server build (and hold) a portfolio of thousands of properties.
  */
+/** How many later demo notices have been delivered (`DEMO_STEP_COOKIE`); 0 in a production build. */
+export async function requestedDemoStep(): Promise<number> {
+  if (process.env.NODE_ENV === 'production') return 0;
+  return demoStepValue((await cookies()).get(DEMO_STEP_COOKIE)?.value, DEMO_NOTICE_STEPS);
+}
+
 export async function requestedDemoSize(): Promise<number | null> {
   if (process.env.NODE_ENV === 'production') return null;
   return demoScaleSize((await cookies()).get(DEMO_SIZE_COOKIE)?.value, demoPortfolio.properties.length);
@@ -59,23 +66,23 @@ export async function requestedDemoSize(): Promise<number | null> {
  * The demo portfolio as the dashboard layout gets it: the same LIST shape as live (S-10), so the
  * split between list and property page can be verified locally.
  */
-export async function loadDemoPortfolio(size: number | null = null): Promise<PortfolioLoadResult> {
+export async function loadDemoPortfolio(size: number | null = null, step = 0): Promise<PortfolioLoadResult> {
   if (!demoEnabled()) return { status: 'unavailable', mode: 'demo', reason: 'Demoläget är avstängt.' };
-  return { status: 'ok', mode: 'demo', portfolio: demoPortfolios(demoScaleSize(size, demoPortfolio.properties.length)).list };
+  return { status: 'ok', mode: 'demo', portfolio: demoPortfolios(demoScaleSize(size, demoPortfolio.properties.length), step).list };
 }
 
 /** Full snapshot of one demo property (the property page), like `/v1/properties/:id/snapshot` live. */
-export async function loadDemoPropertySnapshot(size: number | null, id: string): Promise<PropertySnapshotLoadResult> {
+export async function loadDemoPropertySnapshot(size: number | null, id: string, step = 0): Promise<PropertySnapshotLoadResult> {
   if (!demoEnabled()) return { status: 'not_found' };
-  const full = demoPortfolios(demoScaleSize(size, demoPortfolio.properties.length)).full;
+  const full = demoPortfolios(demoScaleSize(size, demoPortfolio.properties.length), step).full;
   const snapshot = full.properties.find((s) => s.property.id === id);
   return snapshot ? { status: 'ok', snapshot: customerPropertySnapshot(snapshot) } : { status: 'not_found' };
 }
 
 /** The page of a demo event (Fas 2 / S-09), like `/v1/events/:id` live. */
-export async function loadDemoEventPage(size: number | null, eventId: string): Promise<EventPageLoadResult> {
+export async function loadDemoEventPage(size: number | null, eventId: string, step = 0): Promise<EventPageLoadResult> {
   if (!demoEnabled()) return { status: 'not_found' };
-  const page = demoEventPage(demoPortfolios(demoScaleSize(size, demoPortfolio.properties.length)).full, eventId);
+  const page = demoEventPage(demoPortfolios(demoScaleSize(size, demoPortfolio.properties.length), step).full, eventId, step);
   return page ? { status: 'ok', page } : { status: 'not_found' };
 }
 
@@ -87,6 +94,21 @@ export const loadLiveEventPage = cache(async (id: string): Promise<EventPageLoad
   try {
     const parsed = EventPageSchema.safeParse(await internalApiJson<unknown>(`/v1/events/${encodeURIComponent(id)}`));
     return parsed.success ? { status: 'ok', page: parsed.data } : { status: 'unavailable', reason: 'Larmtjänsten returnerade ett oväntat svar.' };
+  } catch (err) {
+    if (err instanceof InternalApiError && (err.status === 404 || err.status === 400)) return { status: 'not_found' };
+    return { status: 'unavailable', reason: err instanceof InternalApiError ? `Fel i larmtjänsten (${err.status}).` : 'Larmtjänsten går inte att nå.' };
+  }
+});
+
+/**
+ * The page behind one feed row ("chg-123", docs/plans/handelseflode-granskning.md, Fas 1): its event's
+ * page and id, or a page of just that row when it has no event.
+ */
+export const loadLiveEventByChange = cache(async (changeId: string): Promise<EventPageLoadResult & { eventId?: string | null }> => {
+  try {
+    const body = await internalApiJson<{ page?: unknown; eventId?: string | null }>(`/v1/events/by-change/${encodeURIComponent(changeId)}`);
+    const parsed = EventPageSchema.safeParse(body?.page);
+    return parsed.success ? { status: 'ok', page: parsed.data, eventId: body?.eventId ?? null } : { status: 'unavailable', reason: 'Larmtjänsten returnerade ett oväntat svar.' };
   } catch (err) {
     if (err instanceof InternalApiError && (err.status === 404 || err.status === 400)) return { status: 'not_found' };
     return { status: 'unavailable', reason: err instanceof InternalApiError ? `Fel i larmtjänsten (${err.status}).` : 'Larmtjänsten går inte att nå.' };

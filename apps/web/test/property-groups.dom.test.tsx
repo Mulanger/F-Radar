@@ -210,7 +210,7 @@ describe('alert feed for one group', () => {
     title, origin: 'live', ackRequired: true, unreadAlarmId: `chg-${id}`,
   });
 
-  it('shows the group\'s alarms, says how many it leaves out, and marks only those it shows as read', async () => {
+  it('shows the group\'s alarms, says how many it leaves out, and marks nothing as read on a visit', async () => {
     const post = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', post);
     sessionStorage.setItem(`fr-view::${demoPortfolio.organizationId}:group`, '"inner"');
@@ -221,9 +221,10 @@ describe('alert feed for one group', () => {
     expect(screen.getByRole('button', { name: 'Kvittera: Kraftig vind i city' })).toBeTruthy();
     expect(screen.queryByText('Höga flöden vid kusten')).toBeNull();
     expect(screen.getByText(/Visar bara/).textContent).toContain('1 händelse i andra fastigheter visas inte.');
-    await waitFor(() => expect(post).toHaveBeenCalledWith('/api/app/feed/alarm-reads', expect.objectContaining({ body: JSON.stringify({ changeIds: ['chg-1'] }) })));
-    // The alarm in the other group stays unread and keeps the badge.
-    await waitFor(() => expect(screen.getByLabelText('1 olästa larm')).toBeTruthy());
+    // Visiting the list reads nothing (handelseflode-granskning.md, Fas 3): both alarms keep the badge
+    // until their notices are opened.
+    await waitFor(() => expect(screen.getByLabelText('2 olästa larm')).toBeTruthy());
+    expect(post).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Visa alla fastigheter' }));
     expect(screen.getByText('Höga flöden vid kusten')).toBeTruthy();

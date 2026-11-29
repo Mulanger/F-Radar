@@ -46,6 +46,11 @@
 .text a:hover, .more:hover { color: #14171a; }
 
 .notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
   margin: 0;
   padding: 12px 14px;
   border-radius: 12px;
@@ -53,6 +58,119 @@
   color: oklch(0.42 0.09 70);
   font-size: 13px;
 }
+.notice p { margin: 0; }
+.retry {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 18px;
+  background: #14171a;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.retry:focus-visible { outline: 2px solid #4a86c5; outline-offset: 2px; }
+
+/* The newest change: the first and easiest thing to read (handelseflode-granskning.md, Fas 2–3). */
+.title:focus { outline: none; }
+.title:focus-visible { outline: 2px solid #4a86c5; outline-offset: 4px; border-radius: 6px; }
+.change { max-width: 70ch; margin: 2px 0 0; color: #14171a; font-size: clamp(16px, 1.7vw, 19px); font-weight: 500; line-height: 1.4; text-wrap: pretty; }
+.change strong { display: inline-block; margin-right: 6px; padding: 2px 8px; border-radius: 7px; background: #14171a; color: #fff; font-size: 0.72em; font-weight: 600; vertical-align: 0.12em; }
+.moreChanges { margin: 0; padding-left: 18px; color: #2f3a42; font-size: 14px; line-height: 1.5; }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 6px; color: #4a5258; font-size: 13px; }
+.info { margin: 0; padding: 10px 14px; border-radius: 12px; background: #eef3f7; color: #24465e; font-size: 13px; line-height: 1.45; }
+
+/* A notice that arrived while reading: stays in view at the top; the text being read does not change under the reader. */
+.arrived {
+  position: sticky;
+  z-index: 20;
+  top: 8px;
+  order: -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 14px;
+  background: #14171a;
+  color: #fff;
+  font-size: 13.5px;
+  line-height: 1.4;
+  box-shadow: 0 10px 30px rgba(20, 23, 26, 0.22);
+}
+.arrived button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 18px;
+  background: #fff;
+  color: #14171a;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.arrived button:focus-visible { outline: 2px solid #9cc4ea; outline-offset: 2px; }
+
+.demoNext {
+  min-height: 34px;
+  margin-top: 4px;
+  padding: 0 14px;
+  border: 1px dashed oklch(0.6 0.1 70);
+  border-radius: 17px;
+  background: oklch(0.97 0.03 80);
+  color: oklch(0.42 0.09 70);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.demoNext:disabled { opacity: 0.6; cursor: default; }
+
+.parts { display: flex; flex-wrap: wrap; gap: 6px; }
+.parts button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid #14171a1f;
+  border-radius: 16px;
+  background: #fff;
+  color: #2f3a42;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.parts button[aria-pressed='true'] { border-color: #14171a; background: #14171a; color: #fff; }
+.parts button:focus-visible, .mapToggle:focus-visible { outline: 2px solid #4a86c5; outline-offset: 2px; }
+.scope { color: #285777; font-size: 12.5px; }
+.mapToggle {
+  justify-self: start;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid #14171a1f;
+  border-radius: 17px;
+  background: #fff;
+  color: #14171a;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.history { display: flex; flex-direction: column; gap: 10px; }
+.history h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.history ol { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.history li { padding: 12px 14px; border: 1px solid #14171a10; border-radius: 16px; background: #fff; }
+.history li[data-opened] { border-color: #4a86c5; box-shadow: 0 0 0 1px #4a86c5 inset; }
+.historyHead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: #59636b; font-size: 12.5px; }
+.openedTag { padding: 1px 7px; border-radius: 6px; background: #215d83; color: #fff; font-size: 11px; font-weight: 600; }
+.historyText { margin: 4px 0 0; color: #14171a; font-size: 14px; font-weight: 500; line-height: 1.45; }
+.historyMore { margin: 2px 0 0; color: #2f3a42; font-size: 13px; }
+.history details { margin-top: 6px; font-size: 13px; }
+.history summary { display: inline-flex; min-height: 28px; align-items: center; color: #215d83; cursor: pointer; }
+.history summary:focus-visible { outline: 2px solid #4a86c5; outline-offset: 2px; border-radius: 4px; }
+.history details p { max-width: 82ch; margin: 4px 0 0; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.historyTitle { font-weight: 550; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .map { height: clamp(260px, 42dvh, 360px); min-width: 0; container-type: inline-size; }
@@ -133,19 +251,13 @@
 }
 
 @media (min-width: 1000px) {
-  :global(.fr-shell):has(> :global(.fr-main) > .detailPage) { height: 100dvh; min-height: 0 !important; }
-  :global(.fr-main):has(> .detailPage) { display: flex; flex-direction: column; min-height: 0; }
-  :global(.fr-main):has(> .detailPage) > :global(.fr-header) { flex-shrink: 0; }
-  .detailPage { flex: 1; min-height: 0; }
-  .detailPage > :not(.workspace) { flex-shrink: 0; }
   .workspace {
-    flex: 1;
-    min-height: 18rem;
-    grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+    height: min(36rem, 72dvh);
+    grid-template-columns: minmax(300px, 1fr) minmax(0, 1.5fr);
     grid-template-rows: minmax(0, 1fr);
   }
-  .withoutMap { grid-template-columns: minmax(0, 42rem); align-items: start; }
-  .withoutMap .list { max-height: 100%; }
+  .withoutMap { height: auto; max-height: min(36rem, 72dvh); grid-template-columns: minmax(0, 42rem); align-items: start; }
+  .withoutMap .list { max-height: min(36rem, 72dvh); }
   .map { height: auto; min-height: 0; }
-  .listBody { max-height: none; }
+  .listBody { max-height: none; flex: 1; }
 }

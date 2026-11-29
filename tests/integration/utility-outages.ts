@@ -13,6 +13,9 @@ import {
   listPropertyActivity,
   getPropertyEventMapEvent,
   loadOrgEvent,
+  acknowledgeFeedChange,
+  listEventRevisions,
+  markEventRead,
   rematchUtilityOutages,
   replaceConcessionAreas,
   replaceNationalConcessions,
@@ -21,6 +24,7 @@ import {
   type UtilityOutageInput,
 } from '../../packages/db/src';
 import { buildApp } from '../../apps/api/src/app';
+import { buildFeed } from '../../apps/api/src/monitoring/snapshot';
 import { NotificationService } from '../../apps/api/src/notifications/service';
 import type { NotificationRuleInput } from '../../packages/domain/src';
 import { buildUtilityCoverageReport, type PropertyUtilityStatus } from '../../packages/domain/src';
@@ -164,6 +168,87 @@ export function registerUtilityOutageTests(pool: pg.Pool) {
       row = (await pool.query('SELECT u.state, u.restored_inferred, e.headline FROM utility_outages u JOIN source_events e ON e.id=u.event_id WHERE e.external_id=$1', [info.externalId])).rows[0];
       assert.equal(row.state, 'withdrawn'); assert.equal(row.restored_inferred, false);
       assert.match(row.headline, /inget besked om att den upphört/);
+    });
+
+    it('keeps every notice, survives an interrupted run and keeps reads and acknowledgements per version (handelseflöde, Fas 2)', async () => {
+      const f = await fixture();
+      const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+      const o = outage({ estimatedRestore: at(120) });
+      await storeUtilityOutages(pool, OP.id, [o], true);
+      await rematchUtilityOutages(pool);
+      const eventId = (await pool.query<{ id: string }>('SELECT id::text FROM source_events WHERE external_id = $1', [o.externalId])).rows[0]!.id;
+      const insideRows = async () => (await pool.query<{ id: string; change_type: string; event_version: number }>(
+        `SELECT id::text, change_type, event_version FROM monitoring_changes WHERE event_id = $1 AND property_id = $2 ORDER BY id`, [eventId, f.inside.id])).rows;
+
+      // The end moves. The run stops before its feed rows, and the source repeats the same notice.
+      const o2 = { ...o, estimatedRestore: at(240) };
+      await storeUtilityOutages(pool, OP.id, [o2], true);
+      await storeUtilityOutages(pool, OP.id, [o2], true);
+      await rematchUtilityOutages(pool);
+      // The next run stops after its feed rows but before the matches were saved: run it again.
+      await pool.query('UPDATE property_event_matches SET matched_version = 1 WHERE event_id = $1', [eventId]);
+      await rematchUtilityOutages(pool);
+      assert.deepEqual((await insideRows()).map((r) => [r.change_type, r.event_version]), [['new', 1], ['updated', 2]], 'nothing lost, nothing doubled');
+      const revisions = await listEventRevisions(pool, eventId);
+      assert.deepEqual(revisions.map((r) => r.version), [1, 2]);
+      assert.deepEqual(revisions.map((r) => Date.parse(String(r.outage?.estimatedRestore))), [Date.parse(o.estimatedRestore!), Date.parse(o2.estimatedRestore!)]);
+      assert.ok(revisions[0]!.source_issued_at, 'the first notice keeps the operator time');
+      assert.equal(revisions[1]!.source_issued_at, null, 'an update only has the time FastighetsRadar registered it');
+
+      // On the phone: the second notice is opened and acknowledged while a third arrives.
+      const v2 = (await insideRows()).at(-1)!;
+      assert.equal(await markEventRead(pool, f.org, eventId, 2, 'user_reader'), 2);
+      assert.ok(await acknowledgeFeedChange(pool, f.org, v2.id, 'user_reader'));
+      await storeUtilityOutages(pool, OP.id, [{ ...o2, estimatedRestore: at(300) }], true);
+      await rematchUtilityOutages(pool);
+      // On the computer (same person): the second is acknowledged, the third is unread and waits.
+      const feed = buildFeed(await listRecentChangesForOrg(pool, f.org, 30, 'user_reader'), new Set([f.inside.id]));
+      const row = feed.find((x) => x.eventId === eventId)!;
+      assert.equal(row.eventVersion, 3);
+      assert.equal(row.unread, true);
+      assert.equal(row.ackRequired, true);
+      assert.equal(row.acknowledgedAt, null);
+      assert.equal(row.change?.label, 'Förlängd');
+      assert.match(row.change?.text ?? '', /^Ny beräknad sluttid .+, tidigare .+$/);
+      assert.equal(feed.filter((x) => x.eventId === eventId).length, 1, 'one card per event and property');
+      const ack = (await pool.query('SELECT 1 FROM feed_acknowledgements WHERE change_id = $1', [v2.id])).rows;
+      assert.equal(ack.length, 1, 'the acknowledgement of the second notice is kept');
+      // Another person has read nothing.
+      const other = buildFeed(await listRecentChangesForOrg(pool, f.org, 30, 'user_other'), new Set([f.inside.id])).find((x) => x.eventId === eventId)!;
+      assert.equal(other.unread, true);
+      // Reading never moves backwards, and never past what exists.
+      assert.equal(await markEventRead(pool, f.org, eventId, 1, 'user_reader'), 2);
+      assert.equal(await markEventRead(pool, f.org, eventId, 99, 'user_reader'), 3);
+      assert.equal(await markEventRead(pool, randomUUID(), eventId, 3, 'user_reader'), null, 'another organization cannot mark it');
+
+      // The source event is removed (retention): the page still opens with what was saved.
+      await pool.query('DELETE FROM source_events WHERE id = $1', [eventId]);
+      const page = await loadOrgEvent(pool, f.org, eventId, 'user_reader');
+      assert.ok(page, 'the feed rows keep their event');
+      assert.equal(page.event.removed, true);
+      assert.deepEqual(page.revisions.map((r) => r.version), [1, 2, 3]);
+      assert.equal(page.readVersion, 3);
+      assert.ok(page.properties.some((p) => p.property_id === f.inside.id && p.change_version === 3));
+      assert.equal(await loadOrgEvent(pool, (await ensureOrganization(pool, `org_x${randomUUID().replaceAll('-', '')}`)), eventId), null, 'not for another organization');
+    });
+
+    it('a changed water instruction is a new notice, a spelling fix is not (handelseflöde, Fas 2)', async () => {
+      await fixture();
+      const w = outage({ utility: 'water', noticeKind: 'boil_water', operatorText: 'Koka vattnet före dryck.' });
+      const opts = { utilities: ['water' as const], reportsRestored: true };
+      const version = async () => (await pool.query<{ version: number; description: string }>('SELECT version, description FROM source_events WHERE external_id = $1', [w.externalId])).rows[0]!;
+      await storeUtilityOutages(pool, OP.id, [w], true, new Date(), opts);
+      await storeUtilityOutages(pool, OP.id, [{ ...w, operatorText: 'Koka vatnet före dryck.' }], true, new Date(), opts);
+      assert.deepEqual(await version(), { version: 1, description: 'Koka vatnet före dryck.' }, 'the text is corrected in place');
+      await storeUtilityOutages(pool, OP.id, [{ ...w, operatorText: 'Koka vattnet före dryck och matlagning.' }], true, new Date(), opts);
+      assert.equal((await version()).version, 2);
+      const eventId = (await pool.query<{ id: string }>('SELECT id::text FROM source_events WHERE external_id = $1', [w.externalId])).rows[0]!.id;
+      assert.deepEqual((await listEventRevisions(pool, eventId)).map((r) => r.description), ['Koka vattnet före dryck.', 'Koka vattnet före dryck och matlagning.']);
+      // Electricity keeps its rule: the operator's text alone never makes a new version.
+      const e = outage();
+      await storeUtilityOutages(pool, OP.id, [e], true);
+      await storeUtilityOutages(pool, OP.id, [{ ...e, operatorText: 'Helt ny text från nätbolaget' }], true);
+      assert.equal((await pool.query('SELECT version FROM source_events WHERE external_id = $1', [e.externalId])).rows[0].version, 1);
     });
 
     it('matches public VA address points only as nearby information and keeps drawn areas separate', async () => {

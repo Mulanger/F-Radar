@@ -23,10 +23,6 @@ export interface FeedMapTarget {
 
 const MAP_ICON = 'M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14';
 
-export function FeedUpdatedBadge() {
-  return <span className={styles.updated}>Uppdaterad</span>;
-}
-
 /**
  * The small map button in a feed card's lower right corner. It never navigates: clicks and keys stop
  * here, so the card around it can still open the property.
@@ -106,10 +102,14 @@ function SingleEventMap({ s, eventId, onClose, onOpened }: { s: PropertySnapshot
   const ds = useDashboard();
   const live = s.property.origin === 'live';
   const [data, setData] = useState<PropertyEventMapEvent | null>(() => (live ? null : demoSingleEvent(s.property.id, eventId)));
+  // The place could not be fetched: say so and offer a new try instead of closing without a word
+  // (handelseflode-granskning.md, Fas 1). The notice itself is on the event page either way.
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!live) {
-      if (!data) onClose();
+      if (!data) setFailed(true);
       return;
     }
     const ctrl = new AbortController();
@@ -118,20 +118,22 @@ function SingleEventMap({ s, eventId, onClose, onOpened }: { s: PropertySnapshot
         const parsed = r.ok ? PropertyEventMapEventSchema.safeParse(await r.json()) : null;
         if (ctrl.signal.aborted) return;
         if (parsed?.success && parsed.data.propertyId === s.property.id && parsed.data.item.eventId === eventId) {
+          setFailed(false);
           setData(parsed.data);
           onOpened();
-        } else onClose();
+        } else setFailed(true);
       })
       .catch(() => {
-        if (!ctrl.signal.aborted) onClose();
+        if (!ctrl.signal.aborted) setFailed(true);
       });
     return () => ctrl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, s.property.id, eventId]);
+  }, [live, s.property.id, eventId, attempt]);
 
   const nowIso = live ? new Date().toISOString() : ds.portfolio.generatedAt;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const entry = useMemo(() => (data ? feedEventMapEntry(data, nowIso) : null), [data]);
+  if (failed && !entry) return <MapUnavailable onRetry={live ? () => { setFailed(false); setAttempt((n) => n + 1); } : undefined} onClose={onClose} />;
   if (!entry) return null;
   const p = s.property;
   return <EventMapView entries={[entry]} openId={entry.id} onSelect={() => {}} onClose={onClose} property={{ name: p.name, address: p.address, lat: p.location.lat, lon: p.location.lon }} live={live} />;
@@ -167,5 +169,25 @@ function PropertyEventMap({ s, eventId, onClose }: { s: PropertySnapshot; eventI
       property={{ name: d.name, address: d.address, lat: d.location.lat, lon: d.location.lon }}
       live={d.origin === 'live'}
     />
+  );
+}
+
+/** The place could not be shown: a short message, a new try and a way back – the card stays where it was. */
+function MapUnavailable({ onRetry, onClose }: { onRetry?: () => void; onClose: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [onClose]);
+  return (
+    <div className={styles.unavailable} role="dialog" aria-modal="true" aria-labelledby="fr-map-unavailable">
+      <div className={styles.unavailableBox}>
+        <p id="fr-map-unavailable">Platsen kunde inte visas på kartan just nu.</p>
+        <div>
+          {onRetry && <button type="button" className={styles.retry} onClick={onRetry} autoFocus>Försök igen</button>}
+          <button type="button" className={styles.close} onClick={onClose} autoFocus={!onRetry}>Stäng</button>
+        </div>
+      </div>
+    </div>
   );
 }

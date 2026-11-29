@@ -3,10 +3,9 @@ import { propertyHref, type DashboardSection } from '@/lib/navigation/dashboard'
 import { C } from '@/lib/design/tokens';
 import { IconChevronRight } from '../ui/icons';
 import type { OverviewVM } from '@/lib/view-models/overview';
-import { FeedMapButton, FeedUpdatedBadge, type FeedMapTarget } from '../dashboard/FeedEventMap';
-import { FeedAckButton, type FeedAcks } from '../dashboard/FeedAck';
+import type { FeedMapTarget } from '../dashboard/FeedEventMap';
+import type { FeedAcks } from '../dashboard/FeedAck';
 import { FeedRows } from '../dashboard/FeedRows';
-import { NightMoon } from '../dashboard/NightMoon';
 import styles from './mobile.module.css';
 
 export const shortStatus = (label: string) => label === 'Ingen aktiv varning' ? 'Utan varning' : label;
@@ -29,37 +28,12 @@ export function MobileWeatherCard({ icon, label, value, sub }: { icon: React.Rea
 }
 
 /**
- * Feed rows link to the property. With `onMap`, a row whose event has a position also gets a map
- * button; with `acks`, a row that must be acknowledged gets "Kvittera" beside it, in the lower right corner.
+ * The feed on a phone: the same cards as on a computer (docs/plans/handelseflode-granskning.md, Fas 1).
+ * The headline opens the notice; with `onMap` a row with a position gets a map button and with `acks`
+ * a row that must be acknowledged gets "Kvittera".
  */
-export function MobileFeedRows({ feed, basePath, from = 'overview', onMap, isUnread, acks }: { feed: OverviewVM['feed']; basePath: string; from?: DashboardSection; onMap?: (row: FeedMapTarget) => void; isUnread?: (row: FeedMapTarget) => boolean; acks?: FeedAcks }) {
-  return <FeedRows mobile feed={feed} acks={acks} onMap={onMap} isUnread={isUnread} property={(row) => (
-    onMap && row.opensTrafficDetails
-      ? <button type="button" onClick={() => onMap(row)}>{row.prop}</button>
-      : <DashboardLink href={propertyHref(basePath, row.propertyId, from)}>{row.prop}</DashboardLink>
-  )}>{(f) => {
-    const map = onMap && f.mapEventId;
-    const ack = acks && f.ackRequired;
-    const content = <>
-      <span className={styles.feedIcon} style={{ background: f.bg }}><span className={styles.dot} style={{ background: f.c, width: 8, height: 8 }} /></span>
-      <span className={styles.feedMain}><span className={styles.feedTitle}>{f.title}</span><span className={styles.feedMeta}><span className={styles.source}>{f.src}</span><span>{f.prop}</span></span></span>
-      <span className={styles.feedTime}>
-        {(f.acknowledgementUpdate || (isUnread?.(f) ?? !!f.unreadUpdateId)) && <FeedUpdatedBadge />}
-        <span className={styles.time} style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 5 }}>{f.nightWork && <NightMoon label={f.nightWork} />}<time>{f.t}</time></span>
-      </span>
-    </>;
-    return (
-      <div key={f.rowKey} className={styles.feedItem} data-map-only={map && !ack ? '' : undefined} data-ack={ack && !acks.ackedAt(f) ? 'waiting' : undefined}>
-        {map && f.opensTrafficDetails
-          ? <button type="button" className={styles.feedRow} onClick={() => onMap(f)}>{content}</button>
-          : <DashboardLink href={propertyHref(basePath, f.propertyId, from)} className={styles.feedRow}>{content}</DashboardLink>}
-        {(map || ack) && <div className={styles.feedActions}>
-          {ack && <FeedAckButton f={f} acks={acks} />}
-          {map && <FeedMapButton title={f.title} ended={f.mapEnded} onClick={() => onMap(f)} />}
-        </div>}
-      </div>
-    );
-  }}</FeedRows>;
+export function MobileFeedRows({ feed, from = 'overview', onMap, isUnread, acks, groups }: { feed: OverviewVM['feed']; basePath?: string; from?: DashboardSection; onMap?: (row: FeedMapTarget) => void; isUnread?: (row: FeedMapTarget) => boolean; acks?: FeedAcks; groups?: OverviewVM['feed'][] }) {
+  return <FeedRows mobile feed={feed} groups={groups} acks={acks} onMap={onMap} isTrafficUnread={isUnread} from={from} />;
 }
 
 export function MobileStatusRows({ rows, basePath }: { rows: OverviewVM['rows']; basePath: string }) {

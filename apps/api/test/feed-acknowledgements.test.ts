@@ -251,14 +251,30 @@ describe('which feed rows must be acknowledged', () => {
     expect(superseded).not.toHaveProperty('ackRequired');
   });
 
+  it('shows one card per outage and property: the newest notice, what it changed and whether it is read (handelseflöde, Fas 2–3)', () => {
+    const outage = (v: number, restore: string) => ({ version: v, recorded_at: '2026-11-29T12:00:00Z', source_issued_at: null, status: 'active', level: null,
+      headline: 'Oplanerat strömavbrott – Ellevio', description: null, area_label: null, valid_from: null, valid_to: null,
+      outage: { utility: 'electricity', noticeKind: 'outage', kind: 'unplanned', state: 'ongoing', restoredInferred: false, plannedStart: null, plannedEnd: null,
+        actualStart: '2026-11-29T11:00:00Z', estimatedRestore: restore, restoredAt: null, operatorName: 'Ellevio' } });
+    const base = { property_id: 'p1', event_id: 'event-1', source_id: 'utility_outages', severity: 'warning', headline: 'Oplanerat strömavbrott – Ellevio', event_active: true, event_status: 'active', outage_state: 'ongoing' };
+    const feed = buildFeed([
+      { ...base, id: '1', change_type: 'new', event_version: 1, created_at: new Date('2026-11-29T11:05:00Z'), superseded: true, rev_facts: outage(1, '2026-11-29T13:00:00Z'), read_version: 1 },
+      { ...base, id: '2', change_type: 'updated', event_version: 2, created_at: new Date('2026-11-29T12:10:00Z'), rev_facts: outage(2, '2026-11-29T15:30:00Z'), prev_facts: outage(1, '2026-11-29T13:00:00Z'), read_version: 1, acknowledged_at: null },
+    ], new Set(['p1']));
+    expect(feed).toHaveLength(1);
+    expect(feed[0]).toMatchObject({ id: 'chg-2', eventVersion: 2, phase: 'ongoing', unread: true, ackRequired: true, change: { label: 'Förlängd', text: 'Ny beräknad sluttid 16:30, tidigare 14:00' } });
+    const read = buildFeed([{ ...base, id: '2', change_type: 'updated', event_version: 2, created_at: new Date('2026-11-29T12:10:00Z'), read_version: 2 }], new Set(['p1']));
+    expect(read[0]).not.toHaveProperty('unread');
+  });
+
   it('identifies the same source revision across property matches made at different times', () => {
     const base = { event_id: 'event-1', source_id: 'utility_outages', change_type: 'new', severity: 'warning', headline: 'Strömavbrott' };
     const rows = buildFeed([
       { ...base, id: '1', property_id: 'p1', dedup_key: 'p1:event-1:v2:inside', created_at: new Date('2026-11-20T10:00:00Z') },
       { ...base, id: '2', property_id: 'p2', dedup_key: 'p2:event-1:v2:inside', created_at: new Date('2026-11-20T10:05:00Z') },
-      { ...base, id: '3', property_id: 'p2', dedup_key: 'p2:event-1:v3:inside', created_at: new Date('2026-11-20T10:05:00Z') },
-      { ...base, id: '4', property_id: 'p2', dedup_key: 'p2:event-1:v2:gone', created_at: new Date('2026-11-20T10:05:00Z'), change_type: 'ended' },
-    ], new Set(['p1', 'p2']));
+      { ...base, id: '3', property_id: 'p3', dedup_key: 'p3:event-1:v3:inside', created_at: new Date('2026-11-20T10:05:00Z') },
+      { ...base, id: '4', property_id: 'p4', dedup_key: 'p4:event-1:v2:gone', created_at: new Date('2026-11-20T10:05:00Z'), change_type: 'ended' },
+    ], new Set(['p1', 'p2', 'p3', 'p4']));
     const groups = new Map(rows.map((item) => [item.id, item.eventGroupId]));
     expect(groups.get('chg-1')).toBeTruthy();
     expect(groups.get('chg-1')).toBe(groups.get('chg-2'));

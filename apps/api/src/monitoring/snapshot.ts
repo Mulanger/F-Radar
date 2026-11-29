@@ -14,6 +14,7 @@ import type {
   PropertySnapshot,
   PropertyStatus,
   Provenance,
+  RevisionFacts,
   SourceId,
   UpcomingCondition,
   WarningLevel,
@@ -36,6 +37,7 @@ import {
 import { propertyToSnapshot } from '../portfolio';
 import { groupDuplicates, mergedTrafficTitle, replacedTraffic, SEVERITY_RANK, type DuplicateKey } from './traffic-duplicates';
 import { freshnessOf, FRESHNESS_WINDOW_S } from './status';
+import { feedRowChanges, revisionFactsOfJson } from './event-history';
 
 /**
  * Builds the dashboard contract from STORED monitoring data only (no external calls).
@@ -606,6 +608,11 @@ type FeedChange = {
   event_type?: string | null; situation_id?: string | null; event_valid_from?: Date | null; event_valid_to?: Date | null; event_description?: string | null;
   update_read?: boolean;
   revision?: { id: string; at: Date; eventId: string | null | undefined; read: boolean };
+  /** The stored version the row is about and the one before (handelseflode-granskning.md, Fas 2). */
+  event_version?: number | null; rev_facts?: Record<string, unknown> | null; prev_facts?: Record<string, unknown> | null;
+  event_status?: string | null; outage_state?: string | null;
+  /** The newest version of the event this person has opened; undefined when reads are not loaded. */
+  read_version?: number | null;
 };
 const SAME_BATCH_MS = 5 * 60_000;
 
@@ -643,9 +650,13 @@ function collapseTrafficChanges(rows: FeedChange[], replacements: ReadonlySet<st
     const first = versions[firstIndex]!;
     const revision = versions.find((row, i) => row.change_type === 'updated' && (i < firstIndex || replacements.has(row.id)));
     const ended = latest.change_type === 'ended' || latest.change_type === 'cancelled';
+    // An update that changes access (a higher severity, a new time or a cancellation) lifts the card to
+    // its own time; small text edits keep the card where it was (handelseflode-granskning.md, Fas 3).
+    const lifts = !!revision && ((SEVERITY_RANK[revision.severity] ?? 0) > (SEVERITY_RANK[first.severity] ?? 0)
+      || feedRowChanges(revision, 'Trafikverket').some((c) => c.kind === 'validity' || c.kind === 'cancelled' || c.kind === 'level'));
     otherRows.push({
       ...latest,
-      created_at: first.created_at,
+      created_at: lifts ? revision!.created_at : first.created_at,
       headline: first.headline,
       change_type: ended || replacements.has(first.id) ? latest.change_type : 'new',
       revision: revision && { id: revision.id, at: revision.created_at, eventId: revision.event_id, read: revision.update_read === true },
@@ -654,10 +665,32 @@ function collapseTrafficChanges(rows: FeedChange[], replacements: ReadonlySet<st
   return otherRows.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
 }
 
+/**
+ * One card per event and property (handelseflode-granskning.md, Fas 3): the newest notice of a warning
+ * or outage replaces the older ones at that property and lifts the card to its time. The older notices
+ * are kept on the event page's history. Traffic keeps its own collapse below.
+ */
+function newestPerEvent(rows: FeedChange[]): FeedChange[] {
+  const keyOf = (c: FeedChange) => (!c.event_id || c.source_id === 'trafikverket' ? null : `${c.property_id}:${c.event_id}`);
+  const newer = (a: FeedChange, b: FeedChange) =>
+    a.created_at.getTime() - b.created_at.getTime() || (a.event_version ?? 0) - (b.event_version ?? 0) || Number(a.id) - Number(b.id);
+  const best = new Map<string, FeedChange>();
+  for (const c of rows) {
+    const key = keyOf(c);
+    if (!key) continue;
+    const kept = best.get(key);
+    if (!kept || newer(c, kept) > 0) best.set(key, c);
+  }
+  return rows.filter((c) => {
+    const key = keyOf(c);
+    return !key || best.get(key) === c;
+  });
+}
+
 export function buildFeed(changes: FeedChange[], propertyIds: Set<string>): FeedItem[] {
-  const ordered = changes
+  const ordered = newestPerEvent(changes
     .filter((c) => propertyIds.has(c.property_id))
-    .sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+    .sort((a, b) => b.created_at.getTime() - a.created_at.getTime()));
   // A situation Trafikverket replaced by a new one for the same closure is not "Avslutad" + "Ny".
   const replaced = replacedTraffic(ordered.filter((c) => c.source_id === 'trafikverket' && significantTraffic(c)));
   const rows = ordered
@@ -694,11 +727,31 @@ export function buildFeed(changes: FeedChange[], propertyIds: Set<string>): Feed
 /** Events (cards) in the feed; each with all its property rows (docs/plans/skalning.md, Fas 2). */
 export const FEED_EVENT_LIMIT = 30;
 
+/** Where the event stands for the card: planned, under way or over (null when not known). */
+function phaseOf(c: FeedChange, facts: RevisionFacts | null): FeedItem['phase'] {
+  if (c.change_type === 'ended' || c.change_type === 'cancelled' || (c.event_status && c.event_status !== 'active')) return 'ended';
+  const state = c.outage_state ?? facts?.outage?.state;
+  if (state === 'upcoming') return 'upcoming';
+  if (state === 'restored' || state === 'withdrawn') return 'ended';
+  if (state) return 'ongoing';
+  if (facts?.validFrom && Date.parse(facts.validFrom) > Date.now()) return 'upcoming';
+  return c.event_status === 'active' ? 'ongoing' : undefined;
+}
+
 function toFeedItem(c: FeedChange): FeedItem {
   const ack = { sourceId: c.source_id, changeType: c.change_type, severity: c.severity };
   const acknowledgementUpdate = c.change_type === 'updated' && feedNeedsAck({ ...ack, eventActive: true });
   // Monitoring deduplication keys store the source revision after the event UUID.
   const revision = c.dedup_key?.match(/:v(\d+)(?::|$)/)?.[1] ?? (c.revision?.at ?? c.created_at).toISOString();
+  const version = c.event_version ?? (c.dedup_key?.match(/:v(\d+)(?::|$)/) ? Number(c.dedup_key.match(/:v(\d+)(?::|$)/)![1]) : null);
+  const sourceLabel = SOURCE_LABEL[c.source_id as SourceId] ?? c.source_id;
+  const facts = revisionFactsOfJson(c.rev_facts);
+  const [change] = feedRowChanges(c, facts?.outage?.operatorName ?? sourceLabel);
+  const phase = c.event_id ? phaseOf(c, facts) : undefined;
+  // Unread until this person opens this notice (or a later one) – on any device. Traffic has its own marker.
+  const unread = c.read_version !== undefined && !!c.event_id && version !== null && c.source_id !== 'trafikverket'
+    && (c.change_type === 'new' || c.change_type === 'updated') && phase !== 'ended'
+    && (c.read_version === null || c.read_version < version);
   return {
       id: c.id.startsWith('alarm-') ? c.id : `chg-${c.id}`,
       publishedAt: c.created_at.toISOString(),
@@ -720,6 +773,12 @@ function toFeedItem(c: FeedChange): FeedItem {
       ...(feedNeedsAck({ ...ack, eventActive: c.event_active === true, superseded: c.superseded === true })
         ? { ackRequired: true, acknowledgedAt: c.acknowledged_at ? c.acknowledged_at.toISOString() : null }
         : {}),
+      changeType: c.change_type,
+      ...(version !== null ? { eventVersion: version } : {}),
+      ...(change ? { change: { label: change.label, text: change.text } } : {}),
+      ...(facts?.sourceIssuedAt && facts.version === version ? { sourceIssuedAt: facts.sourceIssuedAt } : {}),
+      ...(phase ? { phase } : {}),
+      ...(unread ? { unread: true } : {}),
       origin: 'live',
   };
 }

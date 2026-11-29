@@ -1,6 +1,6 @@
 import type { ServerEnv } from '@fastighetsradar/config';
 import type { DataSourceStatus, EventPage, Portfolio, PortfolioNowcastPatch, PortfolioRowsPatch, PropertyRecord, PropertySnapshot, SourceId } from '@fastighetsradar/domain';
-import { buildUtilityCoverageReport, customerPropertySnapshot, customerSourceStatuses, feedNeedsAck, isOfferedUtility, listSnapshot, OFFERED_UTILITIES, utilityCoverageLogEntries, WarningLevelSchema } from '@fastighetsradar/domain';
+import { buildEventHistory, buildUtilityCoverageReport, customerPropertySnapshot, customerSourceStatuses, feedNeedsAck, isOfferedUtility, listSnapshot, OFFERED_UTILITIES, utilityCoverageLogEntries, WarningLevelSchema } from '@fastighetsradar/domain';
 import {
   getProperty,
   recordUtilityCoverageGaps,
@@ -17,6 +17,8 @@ import {
   getOrganizationSettings,
   loadOrgMonitoring,
   loadOrgEvent,
+  findOrgChange,
+  markEventRead,
   findOrgEventByLinkKey,
   loadOrgNowcasts,
   rematchEvents,
@@ -30,6 +32,7 @@ import { buildLivePortfolio } from '../portfolio';
 import type { MonitoringBus } from './bus';
 import { PER_PROPERTY_JOBS } from './jobs';
 import { alarmFeedItems, buildActiveAlarmFeed, buildFeed, buildNowcast, buildPropertySnapshot, buildUpcoming, indexMonitoring, SOURCE_LABEL, statusOfSeverity } from './snapshot';
+import { revisionFactsOfJson, revisionFactsOfRow } from './event-history';
 import { resolveRuntimeStatuses } from './status';
 import { notificationSnapshots } from '../notifications/snapshots';
 import { propertyUtilityStatus, resolveOperatorStatuses, withUtilityOutages, type OperatorStatus, type UtilityInputs } from './utility-outages';
@@ -281,22 +284,29 @@ export class MonitoringService {
    * reached the organization.
    */
   async event(t: TenantContext, eventId: string, now = new Date()): Promise<EventPage | null> {
-    const r = await loadOrgEvent(this.db, t.organizationId, eventId);
+    const r = await loadOrgEvent(this.db, t.organizationId, eventId, t.userId);
     if (!r) return null;
     const e = r.event;
     const active = e.status === 'active';
     const level = WarningLevelSchema.safeParse(e.level);
     const iso = (d: Date | null) => (d ? d.toISOString() : null);
+    const sourceLabel = e.source_id === 'utility_outages' && typeof e.extra?.operatorName === 'string' ? e.extra.operatorName : SOURCE_LABEL[e.source_id as SourceId] ?? e.source_id;
+    // Every stored notice, newest first, each with what it changed (handelseflode-granskning.md, Fas 2).
+    const history = buildEventHistory(r.revisions.map(revisionFactsOfRow), { sourceLabel, ref: now.toISOString() });
+    const newest = history[0];
+    const current = newest && (e.version === null || newest.version === e.version) ? newest : null;
+    const outage = e.outage ? revisionFactsOfJson({ version: 1, outage: e.outage })?.outage ?? null : current?.outage ?? null;
     return {
       generatedAt: now.toISOString(),
       event: {
         id: e.id,
         sourceId: e.source_id as SourceId,
-        sourceLabel: e.source_id === 'utility_outages' && typeof e.extra?.operatorName === 'string' ? e.extra.operatorName : SOURCE_LABEL[e.source_id as SourceId] ?? e.source_id,
+        sourceLabel,
         title: e.headline,
         level: level.success ? level.data : null,
-        severity: statusOfSeverity(e.severity),
-        description: e.description,
+        severity: active ? statusOfSeverity(e.severity) : 'normal',
+        // Power and water: the operator's own message, not the generated headline (`description` is the cause there).
+        description: e.source_id === 'utility_outages' ? e.operator_text ?? e.description : e.description,
         areaLabel: e.area_label,
         publishedAt: iso(e.published_at),
         validFrom: iso(e.valid_from),
@@ -304,6 +314,11 @@ export class MonitoringService {
         active,
         sourceUrl: e.source_url,
         origin: 'live',
+        version: e.version ?? newest?.version ?? null,
+        recordedAt: current?.recordedAt ?? iso(e.source_updated_at ?? e.last_seen_at),
+        sourceIssuedAt: current ? current.sourceIssuedAt : null,
+        outage,
+        changes: current?.changes ?? [],
       },
       properties: r.properties.map((p) => ({
         propertyId: p.property_id,
@@ -312,11 +327,54 @@ export class MonitoringService {
         location: { lat: Number(p.lat), lon: Number(p.lon) },
         changeId: p.change_id ? `chg-${p.change_id}` : null,
         changeType: p.change_type,
+        changeVersion: p.change_version,
         matched: p.matched,
         ackRequired: !!p.change_id && feedNeedsAck({ sourceId: e.source_id, changeType: p.change_type ?? '', severity: p.change_severity ?? '', eventActive: active, superseded: false }),
         acknowledgedAt: iso(p.acknowledged_at),
       })),
+      history,
+      readVersion: r.readVersion,
     };
+  }
+
+  /**
+   * The page behind one feed row ("chg-123"): its event's page, or – for a row without a source event –
+   * a page with just that row, so every card's headline opens what it says (handelseflode-granskning.md, Fas 1).
+   */
+  async eventByChange(t: TenantContext, changeId: string, now = new Date()): Promise<{ page: EventPage; eventId: string | null } | null> {
+    const c = await findOrgChange(this.db, t.organizationId, changeId);
+    if (!c) return null;
+    if (c.event_id) {
+      const page = await this.event(t, c.event_id, now);
+      if (page) return { page, eventId: c.event_id };
+    }
+    const sourceLabel = SOURCE_LABEL[c.source_id as SourceId] ?? c.source_id;
+    const ended = c.change_type === 'ended' || c.change_type === 'cancelled';
+    return {
+      eventId: null,
+      page: {
+        generatedAt: now.toISOString(),
+        event: {
+          id: `chg-${c.id}`, sourceId: c.source_id as SourceId, sourceLabel, title: c.headline, level: null,
+          severity: ended ? 'normal' : statusOfSeverity(c.severity), description: null, areaLabel: null, publishedAt: null,
+          validFrom: null, validTo: null, active: !ended, sourceUrl: null, origin: 'live', version: c.version,
+          recordedAt: c.created_at.toISOString(), sourceIssuedAt: null, outage: null, changes: [],
+        },
+        properties: [{
+          propertyId: c.property_id, name: c.name, address: c.address, location: { lat: Number(c.lat), lon: Number(c.lon) },
+          changeId: `chg-${c.id}`, changeType: c.change_type, changeVersion: c.version, matched: !ended,
+          ackRequired: feedNeedsAck({ sourceId: c.source_id, changeType: c.change_type, severity: c.severity, eventActive: !ended, superseded: false }),
+          acknowledgedAt: c.acknowledged_at?.toISOString() ?? null,
+        }],
+        history: [],
+        readVersion: null,
+      },
+    };
+  }
+
+  /** The person opened version `version` of the event (event page): read on all their devices. */
+  async markEventRead(t: TenantContext, eventId: string, version: number) {
+    return markEventRead(this.db, t.organizationId, eventId, version, t.userId);
   }
 
   /** The event behind a grouped SMS link (`/h/<key>`); null when unknown to the organization. */

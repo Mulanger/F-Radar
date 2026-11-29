@@ -31,6 +31,7 @@ import type {
 import type { PropertyStatus } from '../common';
 import { syntheticSeries } from './synthetic-series';
 import { assessPropertyRisk } from '../risk-index';
+import { applyDemoNotices, DEMO_OUTAGE_EVENT_ID, DEMO_WATER_EVENT_ID, DEMO_WIND_ENDED_EVENT_ID, DEMO_WIND_EVENT_ID } from './demo-notices';
 
 export const DEMO_ORGANIZATION_ID = 'demo-org';
 /** Reference "now" for the demo snapshot (design shows "Wednesday 12 November · 14:32"). */
@@ -183,8 +184,12 @@ const RAW: RawProperty[] = [
 // `ended`: id of an ended demo event (its stretch is in the web demo fixture, shown greyed out).
 // `ack`: an official warning / VMA that must be acknowledged in the feed.
 // `outage`: id of a demo power outage (its area is in the web demo fixture).
-const RAW_FEED: Array<{ t: string; title: string; src: string; sev: PropertyStatus; slug: string; ev?: number; ended?: string; outage?: string; ack?: boolean }> = [
-  { t: '14:32', title: 'Orange varning — kraftig vind, byar upp till 25 m/s', src: 'SMHI', sev: 'critical', slug: 'augustendal-brygga', ack: true },
+const RAW_FEED: Array<{ t: string; title: string; src: string; sev: PropertyStatus; slug: string; ev?: number; event?: string; ended?: string; outage?: string; ack?: boolean }> = [
+  { t: '14:32', title: 'Orange varning — kraftig vind, byar upp till 25 m/s', src: 'SMHI', sev: 'critical', slug: 'augustendal-brygga', event: DEMO_WIND_EVENT_ID, ack: true },
+  // One power outage over three houses, and a boil-water notice whose advice changed (demo-notices.ts).
+  { t: '13:10', title: 'Oplanerat strömavbrott – Ellevio – berör fastigheten', src: 'Ellevio', sev: 'warning', slug: 'odenplan-atrium', event: DEMO_OUTAGE_EVENT_ID, ack: true },
+  { t: '13:10', title: 'Oplanerat strömavbrott – Ellevio – berör fastigheten', src: 'Ellevio', sev: 'warning', slug: 'torsviks-torg', event: DEMO_OUTAGE_EVENT_ID, ack: true },
+  { t: '13:55', title: 'Kokningsrekommendation – Stockholm Vatten och Avfall', src: 'Stockholm Vatten och Avfall', sev: 'critical', slug: 'sjostaden-kaj', event: DEMO_WATER_EVENT_ID, ack: true },
   { t: '14:05', title: 'Vattenståndet i Saltsjön +38 cm över medel och stigande', src: 'SMHI', sev: 'warning', slug: 'sjostaden-kaj' },
   { t: '13:48', title: 'Gräns för kraftigt regn överskriden — 12 mm på 3 h', src: 'Radar', sev: 'warning', slug: 'sjostaden-kaj' },
   { t: '13:20', title: 'VMA: industribrand, håll fönster och ventilation stängda', src: 'Krisinformation', sev: 'critical', slug: 'ulvsunda-lager', ev: 0, ack: true },
@@ -194,7 +199,7 @@ const RAW_FEED: Array<{ t: string; title: string; src: string; sev: PropertyStat
   { t: '11:40', title: 'Förhöjd NO₂, måttlig luftkvalitet', src: 'SLB-analys', sev: 'monitor', slug: 'strandhuset', ev: 0 },
   { t: '10:15', title: 'Fastigheten ligger i karterad översvämningszon (15 m)', src: 'Länsstyrelsen', sev: 'warning', slug: 'augustendal-brygga' },
   { t: '09:02', title: 'Risk för frost i natt, −3 °C väntas', src: 'SMHI', sev: 'monitor', slug: 'ulvsunda-lager', ev: 2 },
-  { t: '08:30', title: 'Gul varning hävd — vind', src: 'SMHI', sev: 'normal', slug: 'gotgarden' },
+  { t: '08:30', title: 'Gul varning hävd — vind', src: 'SMHI', sev: 'normal', slug: 'gotgarden', event: DEMO_WIND_ENDED_EVENT_ID },
   { t: '07:45', title: 'Avslutad: Vägarbete på Lindhagensgatan, ett körfält avstängt', src: 'Trafikverket', sev: 'normal', slug: 'strandhuset', ended: 'demo-strandhuset-ended-0' },
 ];
 
@@ -209,6 +214,8 @@ const SOURCE_BY_LABEL: Record<string, SourceId> = {
   Trafikverket: 'trafikverket',
   'SLB-analys': 'air_quality',
   Länsstyrelsen: 'mcf_flood',
+  Ellevio: 'utility_outages',
+  'Stockholm Vatten och Avfall': 'utility_outages',
 };
 const sourceFor = (label: string): SourceId => SOURCE_BY_LABEL[label] ?? 'demo_other';
 
@@ -459,7 +466,7 @@ const snapshots = RAW.map(buildSnapshot).map((s, index) => {
   return { ...s, measuredRain: demoMeasuredRain(index), riskIndex: assessPropertyRisk(s, () => true), nowcast: demoNowcast(index) };
 });
 
-const feed: FeedItem[] = RAW_FEED.map((f, i) => ({
+const feed: FeedItem[] = applyDemoNotices(RAW_FEED.map((f, i) => ({
   id: `demo-feed-${i}`,
   publishedAt: t(f.t),
   title: f.title,
@@ -468,11 +475,12 @@ const feed: FeedItem[] = RAW_FEED.map((f, i) => ({
   severity: f.sev,
   propertyId: demoPropertyId(f.slug),
   ...(f.ev === undefined ? {} : { eventId: `${demoPropertyId(f.slug)}-event-${f.ev}` }),
+  ...(f.event ? { eventId: f.event } : {}),
   ...(f.ended ? { eventId: f.ended, eventEndedOnMap: true } : {}),
   ...(f.outage ? { eventId: f.outage, outageOnMap: true } : {}),
   ...(f.ack ? { ackRequired: true, acknowledgedAt: null } : {}),
-  origin: 'demo_fixture',
-}));
+  origin: 'demo_fixture' as const,
+})));
 
 /** Synthetic coverage for the same panels as the live portfolio. */
 export function demoUtilityCoverage(properties: PropertySnapshot[]) {

@@ -1,7 +1,7 @@
 import { SUPPLY_RISK_FACTOR_LABEL } from '@fastighetsradar/domain';
 import { nowcastBadge } from './nowcast';
 import type { FeedItem, OfficialWarning, Portfolio, PropertySnapshot, PropertyStatus } from '@fastighetsradar/domain';
-import { countActiveAlertEvents, formatClock, formatLongDate, formatNumber, formatShortDate, officialWarningEventKey, swedishDateKey, type RiskFactorKey } from '@fastighetsradar/domain';
+import { countActiveAlertEvents, noticeTimeLabel, formatClock, formatLongDate, formatNumber, formatShortDate, officialWarningEventKey, swedishDateKey, type RiskFactorKey } from '@fastighetsradar/domain';
 import { C, EXPOSURE_SV, SEV, STATUS_ORDER, WL, riskStyle } from '../design/tokens';
 import { smooth } from './chart';
 import { filterByGroup, groupOptions } from './groups';
@@ -272,6 +272,7 @@ export function buildOverviewVM(portfolio: Portfolio, ui: OverviewUi) {
         id: f.id,
         rowKey: opensTrafficDetails ? `${f.propertyId}:${f.eventId}` : f.id,
         t: feedTime(f.publishedAt, portfolio.generatedAt),
+        publishedAtIso: f.publishedAt,
         unreadUpdateId: f.unreadUpdateId ?? null,
         acknowledgementUpdate: f.acknowledgementUpdate === true,
         eventGroupKey: feedEventKey(f),
@@ -295,6 +296,18 @@ export function buildOverviewVM(portfolio: Portfolio, ui: OverviewUi) {
         acknowledgedAt: f.acknowledgedAt ?? null,
         /** "Nattarbete 21–04" – a moon on the card. */
         nightWork: f.nightWork ?? null,
+        /** The event page the headline opens: the merged traffic card's updated message, otherwise the row's event. */
+        pageEventId: f.updatedEventId ?? f.eventId ?? null,
+        sourceId: f.sourceId,
+        changeType: f.changeType ?? null,
+        eventVersion: f.eventVersion ?? null,
+        /** What the notice changed ("Förlängd" · "Ny beräknad sluttid 16:30, tidigare 14:00"). */
+        change: f.change ?? null,
+        /** The server says this person has not opened the notice yet. */
+        unread: f.unread === true,
+        phase: f.phase ?? null,
+        /** "Nätbolagets besked 13:10" when the source gives its own time. */
+        notice: f.sourceIssuedAt ? noticeTimeLabel({ sourceIssuedAt: f.sourceIssuedAt, recordedAt: f.publishedAt, outage: { utility: f.sourceId === 'utility_outages' && /vatten|kokning/i.test(f.title) ? 'water' : null } }, f.sourceId, portfolio.generatedAt) : null,
       };
     });
 

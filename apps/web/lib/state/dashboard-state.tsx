@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { dashboardSection, propertyHref, propertySmsHref, recordDashboardDeparture, type DashboardSection } from '@/lib/navigation/dashboard';
 import { readView, writeView } from '@/lib/navigation/view-state';
 import type { Portfolio, PropertySnapshot } from '@fastighetsradar/domain';
+import { FeedReadsProvider, useReadsState } from './feed-reads';
 
 export type ChartMetric = 'temp' | 'rain' | 'wind' | 'hum';
 export type DataMode = 'demo' | 'live';
@@ -78,14 +79,10 @@ export function DashboardStateProvider({
   const [ready, setReady] = useState(false);
   const groupKey = `${basePath}:${serverPortfolio.organizationId}:group`;
   const [chosenGroup, setChosenGroup] = useState('all');
-  // The saved group is read after hydration; until then nothing may act on "all" (the alerts page
-  // would mark alarms of every group as read).
-  const [restoredGroupKey, setRestoredGroupKey] = useState<string | null>(null);
+  // The saved group is read after hydration.
   useLayoutEffect(() => {
     setChosenGroup(readView(groupKey, 'all'));
-    setRestoredGroupKey(groupKey);
   }, [groupKey]);
-  const groupReady = restoredGroupKey === groupKey;
   const setGroup = useCallback((g: string) => {
     setChosenGroup(g);
     writeView(groupKey, g);
@@ -94,53 +91,16 @@ export function DashboardStateProvider({
   const [metric, setMetric] = useState<ChartMetric>('temp');
   const [smsOff, setSmsOff] = useState<Record<string, boolean>>({});
   const [rules, setRules] = useState<Record<string, boolean>>({});
-  const [seenAlarms, setSeenAlarms] = useState(() => new Set<string>());
-  const viewedAlertsPage = useRef(false);
   // Unread alarm rows (one per property) and the event each belongs to: the badge counts EVENTS, so a
-  // warning over 300 properties is 1, not 300 (docs/plans/skalning.md, Fas 2 / S-06).
+  // warning over 300 properties is 1, not 300 (docs/plans/skalning.md, Fas 2 / S-06). An alarm stays
+  // unread until its notice is opened – visiting the list marks nothing (handelseflode-granskning.md, Fas 3).
+  const refresh = useCallback(() => router.refresh(), [router]);
+  const reads = useReadsState(mode, `${basePath}:${serverPortfolio.organizationId}:reads`, refresh);
   const alarmRows = useMemo(() => mode === 'demo'
-    ? portfolio.feed.filter((item) => item.ackRequired).map((item) => ({ id: item.id, event: item.eventGroupId ?? item.id, propertyId: item.propertyId }))
-    : (portfolio.activeAlarms ?? []).flatMap((item) => item.unreadAlarmId ? [{ id: item.unreadAlarmId, event: item.eventGroupId ?? item.eventId ?? item.unreadAlarmId, propertyId: item.propertyId }] : []),
-  [mode, portfolio.activeAlarms, portfolio.feed]);
-  // A visit marks only what the alerts page shows: with a group chosen, alarms at other properties
-  // stay unread and keep the badge (S-20).
-  const alarmIds = useMemo(() => {
-    if (group === 'all') return alarmRows.map((row) => row.id);
-    const members = new Set(portfolio.properties.filter((s) => s.property.groupIds.includes(group)).map((s) => s.property.id));
-    return alarmRows.filter((row) => members.has(row.propertyId)).map((row) => row.id);
-  }, [alarmRows, group, portfolio.properties]);
-
-  useEffect(() => {
-    if (pathname !== `${basePath}/alerts`) {
-      viewedAlertsPage.current = false;
-      return;
-    }
-    if (!groupReady) return;
-    const markDisplayedAlarms = () => {
-      if (document.visibilityState === 'hidden' || viewedAlertsPage.current || (mode === 'live' && !portfolio.activeAlarms)) return;
-      viewedAlertsPage.current = true;
-      if (!alarmIds.length) return;
-      setSeenAlarms((seen) => new Set([...seen, ...alarmIds]));
-      if (mode !== 'live') return;
-
-      // A visit clears only the revisions already rendered on that visit. Later data keeps its badge.
-      const batches = Array.from({ length: Math.ceil(alarmIds.length / 500) }, (_, i) => alarmIds.slice(i * 500, (i + 1) * 500));
-      void Promise.allSettled(batches.map(async (changeIds) => {
-        const response = await fetch('/api/app/feed/alarm-reads', {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ changeIds }),
-        });
-        if (!response.ok) throw new Error('Alarm reads could not be saved');
-      })).then((results) => {
-        const failed = new Set(batches.flatMap((batch, i) => results[i]?.status === 'rejected' ? batch : []));
-        if (failed.size) setSeenAlarms((seen) => new Set([...seen].filter((id) => !failed.has(id))));
-        router.refresh();
-      });
-    };
-    markDisplayedAlarms();
-    document.addEventListener('visibilitychange', markDisplayedAlarms);
-    return () => document.removeEventListener('visibilitychange', markDisplayedAlarms);
-  }, [alarmIds, basePath, groupReady, mode, pathname, portfolio.activeAlarms, router]);
-
+    ? portfolio.feed.filter((item) => item.ackRequired && reads.isUnread(item)).map((item) => ({ event: item.eventGroupId ?? item.eventId ?? item.id }))
+    : (portfolio.activeAlarms ?? []).flatMap((item) => item.unreadAlarmId && reads.isUnread({ ...item, unread: true })
+      ? [{ event: item.eventGroupId ?? item.eventId ?? item.unreadAlarmId }] : []),
+  [mode, portfolio.activeAlarms, portfolio.feed, reads]);
   useEffect(() => {
     const t = setTimeout(() => setReady(true), 120);
     return () => clearTimeout(t);
@@ -167,7 +127,6 @@ export function DashboardStateProvider({
   const smsInteractive = mode === 'demo' || portfolio.viewer.role === 'org:admin';
   // Stable callbacks and a memoized value (docs/plans/skalning.md, S-03): view models built with
   // `isSmsOn`/`isRuleOn` as memo dependencies are only rebuilt when the data or an override changes.
-  const refresh = useCallback(() => router.refresh(), [router]);
   const isSmsOn = useCallback((s: PropertySnapshot) => (s.property.id in smsOff ? !smsOff[s.property.id] : s.sms.enabled), [smsOff]);
   const toggleSms = useCallback((s: PropertySnapshot) => {
     if (!smsInteractive) return;
@@ -188,7 +147,7 @@ export function DashboardStateProvider({
     else setRules((r) => ({ ...r, [ruleId]: !current }));
   }, [mode, router, smsInteractive]);
   const property = useCallback((id: string | undefined) => (id ? byId.get(id) : undefined), [byId]);
-  const unseenAlarmCount = useMemo(() => new Set(alarmRows.filter((row) => !seenAlarms.has(row.id)).map((row) => row.event)).size, [alarmRows, seenAlarms]);
+  const unseenAlarmCount = useMemo(() => new Set(alarmRows.map((row) => row.event)).size, [alarmRows]);
 
   const value = useMemo<DashboardState>(() => ({
     mode,
@@ -213,7 +172,7 @@ export function DashboardStateProvider({
     property,
   }), [mode, basePath, smsInteractive, refresh, portfolio, patchPortfolio, unseenAlarmCount, ready, group, setGroup, metric, isSmsOn, toggleSms, isRuleOn, toggleRule, openProperty, goProperties, property]);
 
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={value}><FeedReadsProvider value={reads}>{children}</FeedReadsProvider></Ctx.Provider>;
 }
 
 export function useDashboard(): DashboardState {

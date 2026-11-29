@@ -97,7 +97,7 @@ describe('overview view-model reproduces the approved design values', () => {
   });
 
   it('opens a power outage on the map as its area – inside it, with the expected restoration', () => {
-    const row = vm.feed.find((f) => f.title.startsWith('Oplanerat strömavbrott'))!;
+    const row = vm.feed.find((f) => f.title.startsWith('Oplanerat strömavbrott') && f.propertyId === 'demo-gotgarden')!;
     expect(row).toMatchObject({ mapEventId: 'demo-gotgarden-outage-0', mapSingle: true, mapEnded: false, ackRequired: true });
     const e = feedEventMapEntry(demoSingleEvent('demo-gotgarden', 'demo-gotgarden-outage-0')!, demoPortfolio.generatedAt);
     expect(e).toMatchObject({ shape: 'polygon', label: 'Strömavbrott', icon: 'power', src: 'Ellevio', dist: 'Inom området', time: 'Beräknat klart 17:00', impact: '214 kunder', extent: 'Område enligt nätbolaget', ended: false });

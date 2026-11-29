@@ -41,3 +41,13 @@
   }
 }
 .updated { align-self: flex-end; white-space: nowrap; border-radius: 999px; padding: 2px 7px; background: #ffe9d3; color: #8b420b; font: 600 10px/1.4 var(--font-geist-sans), sans-serif; }
+
+/* The place could not be fetched (Fas 1): a message with a new try, never a silent close. */
+.unavailable { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgba(20, 23, 26, 0.32); }
+.unavailableBox { display: flex; flex-direction: column; gap: 14px; max-width: 360px; padding: 18px 20px; border-radius: 16px; background: #fff; box-shadow: 0 12px 40px rgba(20, 23, 26, 0.2); }
+.unavailableBox p { margin: 0; font-size: 14px; line-height: 1.45; }
+.unavailableBox div { display: flex; justify-content: flex-end; gap: 8px; }
+.retry, .close { min-height: 36px; padding: 0 14px; border-radius: 18px; font: inherit; font-size: 13px; cursor: pointer; }
+.retry { border: 0; background: #14171a; color: #fff; }
+.close { border: 1px solid rgba(20, 23, 26, 0.18); background: #fff; color: #14171a; }
+.retry:focus-visible, .close:focus-visible { outline: 2px solid #4a86c5; outline-offset: 2px; }

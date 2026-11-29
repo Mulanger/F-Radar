@@ -25,6 +25,10 @@ const ROUTES: Array<{ pattern: RegExp; methods: string[]; maxBody?: number }> = 
   { pattern: /^feed\/acknowledgements\/export$/, methods: ['GET'] },
   { pattern: /^feed\/acknowledgements\/[1-9]\d{0,17}\/undo$/, methods: ['POST'] },
   { pattern: /^feed\/(reads|alarm-reads)$/, methods: ['POST'] },
+  // The event page: opening a notice marks that version read; a retry loads it again (handelseflode-granskning.md).
+  { pattern: new RegExp(`^events/${UUID}/read$`), methods: ['POST'] },
+  { pattern: new RegExp(`^events/${UUID}$`), methods: ['GET'] },
+  { pattern: /^events\/by-change\/(chg-)?\d{1,18}$/, methods: ['GET'] },
   { pattern: /^settings$/, methods: ['GET', 'PATCH'] },
   { pattern: /^legal\/acceptance$/, methods: ['GET', 'POST'] },
   { pattern: /^me$/, methods: ['GET'] },

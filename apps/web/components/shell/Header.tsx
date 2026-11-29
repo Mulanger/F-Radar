@@ -24,7 +24,9 @@ const pill: React.CSSProperties = {
 
 export function Header() {
   const { portfolio, openProperty, mode, basePath } = useDashboard();
-  const isAcknowledgementHistory = usePathname() === `${basePath}/acknowledgements`;
+  const pathname = usePathname() ?? '';
+  const isAcknowledgementHistory = pathname === `${basePath}/acknowledgements`;
+  const isAlerts = pathname === `${basePath}/alerts` || pathname.startsWith(`${basePath}/alerts/`);
   const editor = usePropertyEditor();
   const isDemo = mode === 'demo';
   const [jumpOpen, setJumpOpen] = useState(false);
@@ -84,7 +86,8 @@ export function Header() {
         </Popover>
       </div>
 
-      {!isAcknowledgementHistory && <div style={{ ...pill, padding: '0 16px' }}>
+      {/* The forecast window belongs to the overview; Larm lists older notices too (handelseflode-granskning.md). */}
+      {!isAcknowledgementHistory && !isAlerts && <div style={{ ...pill, padding: '0 16px' }}>
         <IconCalendar stroke="#6B737B" />
         <span style={{ color: C.text4 }}>Period</span>Idag · kommande 48 h
       </div>}

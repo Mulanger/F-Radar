@@ -21,6 +21,7 @@ export * from './night-work';
 export * from './legal';
 export * from './portfolio-list';
 export * from './portfolio-live';
+export * from './event-history';
 export * from './event-page';
 export * from './property-import';
 export * from './property-groups';

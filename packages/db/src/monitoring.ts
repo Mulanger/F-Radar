@@ -298,7 +298,55 @@ export async function upsertSourceEvents(db: Queryable, sourceId: string, events
       else result.unchanged++;
     }
   }
+  if (result.inserted || result.updated) await captureEventRevisions(db, [sourceId]);
   return result;
+}
+
+/**
+ * Keeps a copy of every stored version of a source event (source_event_revisions, migration 0027):
+ * the event page compares them to say what changed. Idempotent – a version is stored once – so it is
+ * safe to run again after an interrupted collection, and the matching steps run it first as well.
+ * Outage facts come from utility_outages. FastighetsRadar's registration time is kept apart from the
+ * source's own time: an outage update has no operator time of its own, only the first report does.
+ */
+export async function captureEventRevisions(db: Queryable, sourceIds?: string[]): Promise<number> {
+  const { rowCount } = await db.query(
+    `INSERT INTO source_event_revisions (event_id, source_id, version, source_issued_at, status, level, severity,
+            headline, description, area_label, valid_from, valid_to, outage)
+     SELECT e.id, e.source_id, e.version,
+            CASE WHEN e.source_id = 'utility_outages' THEN CASE WHEN e.version = 1 THEN u.reported_at END
+                 ELSE COALESCE(e.source_updated_at, e.published_at) END,
+            e.status, e.level, e.severity, e.headline, e.description, e.area_label, e.valid_from, e.valid_to,
+            CASE WHEN u.event_id IS NOT NULL THEN jsonb_build_object(
+              'utility', u.utility, 'noticeKind', u.notice_kind, 'kind', u.kind, 'state', u.state,
+              'restoredInferred', u.restored_inferred, 'plannedStart', u.planned_start, 'plannedEnd', u.planned_end,
+              'actualStart', u.actual_start, 'estimatedRestore', u.estimated_restore, 'restoredAt', u.restored_at,
+              'operatorName', e.extra->>'operatorName') END
+       FROM source_events e LEFT JOIN utility_outages u ON u.event_id = e.id
+      WHERE ($1::text[] IS NULL OR e.source_id = ANY($1::text[]))
+        AND NOT EXISTS (SELECT 1 FROM source_event_revisions r WHERE r.event_id = e.id AND r.version = e.version)
+     ON CONFLICT (event_id, version) DO NOTHING`,
+    [sourceIds ?? null],
+  );
+  return rowCount ?? 0;
+}
+
+/** A stored version of an event, as the event page and the feed compare them. */
+export interface EventRevisionRow {
+  event_id: string; source_id: string; version: number; recorded_at: Date; source_issued_at: Date | null; status: string;
+  level: string | null; severity: string; headline: string; description: string | null; area_label: string | null;
+  valid_from: Date | null; valid_to: Date | null; outage: Record<string, unknown> | null;
+}
+
+/** Every stored version of one event, oldest first. */
+export async function listEventRevisions(db: Queryable, eventId: string): Promise<EventRevisionRow[]> {
+  const { rows } = await db.query<EventRevisionRow>(
+    `SELECT event_id::text, source_id, version, recorded_at, source_issued_at, status, level, severity, headline, description,
+            area_label, valid_from, valid_to, outage
+       FROM source_event_revisions WHERE event_id = $1::uuid ORDER BY version`,
+    [eventId],
+  );
+  return rows;
 }
 
 /**
@@ -360,6 +408,8 @@ export interface MatchChange {
  * re-running never duplicates). Returns the changes written.
  */
 export async function rematchEvents(db: Queryable, options: { organizationId?: string } = {}): Promise<MatchChange[]> {
+  // A collection interrupted before its revision was copied is completed here, before any feed row.
+  await captureEventRevisions(db, ['smhi_warnings', 'trafikverket', 'sl_deviations', 'krisinformation']);
   const { rows } = await db.query<{ organization_id: string; property_id: string; source_id: string; change_type: MatchChange['changeType'] }>(
     `WITH props AS (
        SELECT p.id, p.organization_id, p.location, lower(regexp_replace(coalesce(p.municipality, ''), '\\s+(kommun|stad)$', '')) AS muni,
@@ -393,10 +443,10 @@ export async function rematchEvents(db: Queryable, options: { organizationId?: s
      ), old AS (
        SELECT * FROM property_event_matches
      ), new_changes AS (
-       INSERT INTO monitoring_changes (organization_id, property_id, event_id, source_id, change_type, data_class, severity, headline, dedup_key)
+       INSERT INTO monitoring_changes (organization_id, property_id, event_id, source_id, change_type, data_class, severity, headline, dedup_key, event_version)
        SELECT c.organization_id, c.property_id, c.event_id, e.source_id,
               CASE WHEN o.property_id IS NULL THEN 'new' ELSE 'updated' END, e.data_class, e.severity, e.headline,
-              c.property_id || ':' || c.event_id || ':v' || c.version
+              c.property_id || ':' || c.event_id || ':v' || c.version, c.version
          FROM cand c JOIN source_events e ON e.id = c.event_id
          LEFT JOIN old o ON o.property_id = c.property_id AND o.event_id = c.event_id
         WHERE o.property_id IS NULL OR o.matched_version < c.version
@@ -411,10 +461,10 @@ export async function rematchEvents(db: Queryable, options: { organizationId?: s
           AND NOT EXISTS (SELECT 1 FROM source_events se WHERE se.id = m.event_id AND se.source_id = 'utility_outages')
        RETURNING m.property_id, m.event_id, m.organization_id, m.matched_version
      ), end_changes AS (
-       INSERT INTO monitoring_changes (organization_id, property_id, event_id, source_id, change_type, data_class, severity, headline, dedup_key)
+       INSERT INTO monitoring_changes (organization_id, property_id, event_id, source_id, change_type, data_class, severity, headline, dedup_key, event_version)
        SELECT g.organization_id, g.property_id, g.event_id, e.source_id,
               CASE WHEN e.status = 'cancelled' THEN 'cancelled' ELSE 'ended' END, e.data_class, e.severity, e.headline,
-              g.property_id || ':' || g.event_id || ':v' || g.matched_version || ':end'
+              g.property_id || ':' || g.event_id || ':v' || g.matched_version || ':end', g.matched_version
          FROM gone g JOIN source_events e ON e.id = g.event_id
         -- A traffic event that is still active but no longer within the distance did not end.
         WHERE NOT (e.status = 'active' AND e.source_id IN ('trafikverket', 'sl_deviations'))
@@ -581,6 +631,12 @@ export async function applyRetention(db: Queryable): Promise<Record<string, numb
     events: await del(`DELETE FROM source_events WHERE status <> 'active' AND source_id <> 'utility_outages' AND ended_at < now() - make_interval(days => $1)`, [RETENTION.endedEventsDays]),
     utilityOutages: await applyUtilityOutageRetention(db),
     changes: await del(`DELETE FROM monitoring_changes WHERE created_at < now() - make_interval(days => $1)`, [RETENTION.changesDays]),
+    // Versions live as long as the feed rows that point at them; the current version of a stored event stays.
+    revisions: await del(`DELETE FROM source_event_revisions r WHERE r.recorded_at < now() - make_interval(days => $1)
+      AND NOT EXISTS (SELECT 1 FROM source_events e WHERE e.id = r.event_id AND e.version = r.version)`, [RETENTION.changesDays]),
+    eventReads: await del(`DELETE FROM feed_event_reads r WHERE r.read_at < now() - make_interval(days => $1)
+      AND NOT EXISTS (SELECT 1 FROM monitoring_changes c WHERE c.organization_id = r.organization_id AND c.event_id = r.event_id)
+      AND NOT EXISTS (SELECT 1 FROM property_event_matches m WHERE m.organization_id = r.organization_id AND m.event_id = r.event_id)`, [RETENTION.changesDays]),
     runs: await del(`DELETE FROM integration_runs WHERE started_at < now() - make_interval(days => $1)`, [RETENTION.runsDays]),
     observationHistory: await del(`DELETE FROM observation_history WHERE observed_at < now() - make_interval(days => $1)`, [RETENTION.observationHistoryDays]),
     // Still honour Expires if a pin is reactivated or added again before that time.
@@ -807,6 +863,28 @@ const feedEventKey = (t: string) => `CASE WHEN ${t}.event_id IS NULL THEN ${t}.i
 /** Rows of the feed's events at most (a few county warnings over 1000 properties fit). */
 export const FEED_ROW_CAP = 5_000;
 
+/** The event version a feed row is about: stored since migration 0027, otherwise in its dedup key. */
+const changeVersionSql = (t: string) => `COALESCE(${t}.event_version, substring(${t}.dedup_key from ':v([0-9]+)(:|$)')::int)`;
+const REVISION_JSON = (r: string) => `jsonb_build_object('version', ${r}.version, 'recorded_at', ${r}.recorded_at, 'source_issued_at', ${r}.source_issued_at,
+  'status', ${r}.status, 'level', ${r}.level, 'headline', ${r}.headline, 'description', ${r}.description, 'area_label', ${r}.area_label,
+  'valid_from', ${r}.valid_from, 'valid_to', ${r}.valid_to, 'outage', ${r}.outage)`;
+/**
+ * The stored version a feed row is about and the one before it (handelseflode-granskning.md, Fas 2):
+ * the dashboard compares them to say what changed. Null where no version was stored (older rows).
+ */
+const revisionJoins = (t: string) => `
+       LEFT JOIN LATERAL (SELECT ${REVISION_JSON('r')} AS j FROM source_event_revisions r
+                           WHERE r.event_id = ${t}.event_id AND r.version = ${changeVersionSql(t)}) rev ON true
+       LEFT JOIN LATERAL (SELECT ${REVISION_JSON('r')} AS j FROM source_event_revisions r
+                           WHERE r.event_id = ${t}.event_id AND r.version < ${changeVersionSql(t)}
+                           ORDER BY r.version DESC LIMIT 1) prev_rev ON true
+       LEFT JOIN utility_outages uo ON uo.event_id = ${t}.event_id`;
+/** The revision columns `revisionJoins` adds to a feed row. */
+export interface FeedRevisionColumns {
+  event_version: number | null; rev_facts: Record<string, unknown> | null; prev_facts: Record<string, unknown> | null;
+  event_status: string | null; outage_state: string | null; read_version?: number | null;
+}
+
 export async function listRecentChangesForOrg(db: Queryable, organizationId: string, limit = 50, viewerId?: string) {
   const forPortfolio = viewerId !== undefined;
   const changeKey = `CASE WHEN c.source_id = 'trafikverket' AND c.event_id IS NOT NULL
@@ -848,9 +926,11 @@ export async function listRecentChangesForOrg(db: Queryable, organizationId: str
     event_ended_on_map: boolean; outage_on_map: boolean; event_active: boolean; superseded: boolean; acknowledged_at: Date | null; update_read?: boolean;
     dedup_key: string;
     event_type: string | null; situation_id: string | null; event_valid_from: Date | null; event_valid_to: Date | null; event_description: string | null;
-  }>(
+  } & FeedRevisionColumns>(
     `${forPortfolio ? portfolioRows : ''}
      SELECT c.id::text, c.property_id, c.event_id::text AS event_id, c.source_id, c.change_type, c.data_class, c.severity, c.headline, c.created_at, c.dedup_key,
+            ${changeVersionSql('c')} AS event_version, rev.j AS rev_facts, prev_rev.j AS prev_facts, e.status AS event_status, uo.state AS outage_state,
+            ${forPortfolio ? `(SELECT er.version FROM feed_event_reads er WHERE er.organization_id = c.organization_id AND er.viewer_id = $3 AND er.event_id = c.event_id) AS read_version,` : ''}
             COALESCE(e.status <> 'active' AND e.geom IS NOT NULL AND e.source_id IN ${FEED_MAP_SOURCES_SQL}, false) AS event_ended_on_map,
             COALESCE(e.status = 'active' AND e.geom IS NOT NULL AND e.source_id = 'utility_outages', false) AS outage_on_map,
             COALESCE(e.status = 'active', false) AS event_active,
@@ -863,6 +943,7 @@ export async function listRecentChangesForOrg(db: Queryable, organizationId: str
        FROM ${forPortfolio ? 'feed_changes' : 'monitoring_changes'} c
        LEFT JOIN source_events e ON e.id = c.event_id
        LEFT JOIN feed_acknowledgements ack ON ack.organization_id = c.organization_id AND ack.change_id = c.id
+       ${forPortfolio ? revisionJoins('c') : 'LEFT JOIN LATERAL (SELECT NULL::jsonb AS j) rev ON true LEFT JOIN LATERAL (SELECT NULL::jsonb AS j) prev_rev ON true LEFT JOIN utility_outages uo ON uo.event_id = c.event_id'}
       WHERE c.organization_id = $1 ${forPortfolio ? '' : `AND ${offeredUtilityChange('c')} AND ${withoutCrisisSystemTests('c')}`}
       ORDER BY c.created_at DESC, c.id DESC ${forPortfolio ? '' : 'LIMIT $2'}`,
     forPortfolio ? [organizationId, limit, viewerId] : [organizationId, limit],
@@ -870,15 +951,42 @@ export async function listRecentChangesForOrg(db: Queryable, organizationId: str
   return rows;
 }
 
-/** Records exactly the traffic revision this viewer opened. Reopening it is idempotent. */
+/**
+ * Records exactly the feed row this viewer opened (any source): its own row, and the event version it
+ * is about. Reopening it is idempotent, and a version that arrived after the row stays unread.
+ */
 export async function markFeedUpdateRead(db: Queryable, organizationId: string, changeId: string, viewerId: string): Promise<void> {
   await db.query(
-    `INSERT INTO feed_update_reads (organization_id, change_id, viewer_id)
-     SELECT c.organization_id, c.id, $3 FROM monitoring_changes c
-     WHERE c.organization_id = $1 AND c.id = $2::bigint AND c.source_id = 'trafikverket' AND c.change_type IN ('new', 'updated')
-     ON CONFLICT DO NOTHING`,
+    `WITH c AS (
+       SELECT c.organization_id, c.id, c.event_id, ${changeVersionSql('c')} AS version FROM monitoring_changes c
+        WHERE c.organization_id = $1 AND c.id = $2::bigint AND c.change_type IN ('new', 'updated', 'ended', 'cancelled')
+     ), row_read AS (
+       INSERT INTO feed_update_reads (organization_id, change_id, viewer_id) SELECT organization_id, id, $3 FROM c
+       ON CONFLICT DO NOTHING
+     )
+     INSERT INTO feed_event_reads AS r (organization_id, viewer_id, event_id, version)
+     SELECT organization_id, $3, event_id, version FROM c WHERE event_id IS NOT NULL AND version IS NOT NULL
+     ON CONFLICT (organization_id, viewer_id, event_id) DO UPDATE SET version = GREATEST(r.version, EXCLUDED.version), read_at = now()`,
     [organizationId, changeId, viewerId],
   );
+}
+
+/**
+ * The person opened version `version` of an event (the event page): it is read on all their devices.
+ * Never moves backwards, and never past the version they actually saw – a notice that arrived while
+ * they were reading stays unread. Only an event that reached the organization can be marked.
+ */
+export async function markEventRead(db: Queryable, organizationId: string, eventId: string, version: number, viewerId: string): Promise<number | null> {
+  const { rows } = await db.query<{ version: number }>(
+    `INSERT INTO feed_event_reads AS r (organization_id, viewer_id, event_id, version)
+     SELECT $1, $4, $2::uuid, LEAST($3::int, COALESCE((SELECT max(r.version) FROM source_event_revisions r WHERE r.event_id = $2::uuid), $3::int))
+      WHERE EXISTS (SELECT 1 FROM monitoring_changes c WHERE c.organization_id = $1 AND c.event_id = $2::uuid)
+         OR EXISTS (SELECT 1 FROM property_event_matches m WHERE m.organization_id = $1 AND m.event_id = $2::uuid)
+     ON CONFLICT (organization_id, viewer_id, event_id) DO UPDATE SET version = GREATEST(r.version, EXCLUDED.version), read_at = now()
+     RETURNING version`,
+    [organizationId, eventId, version, viewerId],
+  );
+  return rows[0]?.version ?? null;
 }
 
 const severityRankSql = (t: string) =>
@@ -891,29 +999,40 @@ export async function listActiveAlarmChangesForOrg(db: Queryable, organizationId
     severity: string; headline: string; created_at: Date; event_active: boolean; outage_on_map: boolean;
     acknowledged_at: Date | null; unread_alarm_id: string | null;
     dedup_key: string | null;
-  }>(
+  } & FeedRevisionColumns>(
     `SELECT COALESCE(latest.id::text, 'alarm-' || m.property_id || ':' || e.id) AS id,
             e.id::text AS event_id, m.property_id, e.source_id,
             COALESCE(latest.change_type, 'active') AS change_type,
             COALESCE(m.effective_severity, e.severity) AS severity, COALESCE(latest.headline, e.headline) AS headline,
             COALESCE(latest.created_at, m.first_matched_at) AS created_at, true AS event_active,
             latest.dedup_key,
+            COALESCE(latest.event_version, e.version) AS event_version, rev.j AS rev_facts, prev_rev.j AS prev_facts,
+            e.status AS event_status, uo.state AS outage_state, er.version AS read_version,
             e.source_id = 'utility_outages' AND e.geom IS NOT NULL AS outage_on_map,
-            CASE WHEN seen.change_id IS NULL THEN notification.id::text END AS unread_alarm_id,
+            -- Unread until this person opens the notice (or a later one), on any device. A visit to the
+            -- list marks nothing (handelseflode-granskning.md, Fas 3).
+            CASE WHEN seen.change_id IS NULL AND (er.version IS NULL OR er.version < notification.version) THEN notification.id::text END AS unread_alarm_id,
             ack.acknowledged_at
        FROM property_event_matches m
        JOIN source_events e ON e.id = m.event_id AND e.status = 'active'
        JOIN properties p ON p.id = m.property_id AND p.organization_id = m.organization_id AND p.status <> 'paused'
        LEFT JOIN LATERAL (
-         SELECT c.id, c.created_at, c.change_type, c.severity, c.headline, c.dedup_key FROM monitoring_changes c
+         SELECT c.id, c.created_at, c.change_type, c.severity, c.headline, c.dedup_key, ${changeVersionSql('c')} AS event_version FROM monitoring_changes c
          WHERE c.organization_id = m.organization_id AND c.event_id = m.event_id AND c.property_id = m.property_id
            AND c.created_at >= m.first_matched_at
          ORDER BY c.created_at DESC, c.id DESC LIMIT 1
        ) latest ON true
+       LEFT JOIN LATERAL (SELECT ${REVISION_JSON('r')} AS j FROM source_event_revisions r
+                           WHERE r.event_id = e.id AND r.version = COALESCE(latest.event_version, e.version)) rev ON true
+       LEFT JOIN LATERAL (SELECT ${REVISION_JSON('r')} AS j FROM source_event_revisions r
+                           WHERE r.event_id = e.id AND r.version < COALESCE(latest.event_version, e.version)
+                           ORDER BY r.version DESC LIMIT 1) prev_rev ON true
+       LEFT JOIN utility_outages uo ON uo.event_id = e.id
+       LEFT JOIN feed_event_reads er ON er.organization_id = m.organization_id AND er.viewer_id = $2 AND er.event_id = e.id
        LEFT JOIN feed_acknowledgements ack ON ack.organization_id = m.organization_id AND ack.change_id = latest.id
        LEFT JOIN LATERAL (
-         SELECT ranked.id FROM (
-           SELECT c.id, c.created_at, c.change_type, ${severityRankSql('c')} AS rank,
+         SELECT ranked.id, ranked.version FROM (
+           SELECT c.id, c.created_at, c.change_type, ${severityRankSql('c')} AS rank, ${changeVersionSql('c')} AS version,
                   lag(CASE WHEN c.change_type IN ('ended', 'cancelled') THEN 0 ELSE ${severityRankSql('c')} END)
                     OVER (ORDER BY c.created_at, c.id) AS previous_rank
            FROM monitoring_changes c
@@ -1184,11 +1303,17 @@ export interface EventPageEventRow {
   id: string; source_id: string; data_class: string; level: string | null; severity: string; headline: string; description: string | null;
   area_label: string | null; published_at: Date | null; valid_from: Date | null; valid_to: Date | null; status: string; source_url: string | null;
   extra: Record<string, unknown> | null;
+  /** Null when the source event has been removed (ended events after seven days): the page is built from what was saved. */
+  version: number | null; source_updated_at: Date | null; last_seen_at: Date | null;
+  outage: Record<string, unknown> | null; operator_text: string | null;
+  /** The source event is gone; title and time come from the newest stored version or feed row. */
+  removed: boolean;
 }
 /** A property the event reaches (or reached): its newest feed row of the event and that row's acknowledgement. */
 export interface EventPagePropertyRow {
   property_id: string; name: string; address: string; lat: number; lon: number; matched: boolean;
   change_id: string | null; change_type: string | null; change_severity: string | null; superseded: boolean; acknowledged_at: Date | null;
+  change_version: number | null; change_headline: string | null; change_created_at: Date | null;
 }
 
 const ORG_HAS_EVENT = `(EXISTS (SELECT 1 FROM property_event_matches m JOIN properties p ON p.id = m.property_id AND p.organization_id = m.organization_id
@@ -1199,25 +1324,39 @@ const ORG_HAS_EVENT = `(EXISTS (SELECT 1 FROM property_event_matches m JOIN prop
  * TENANT read: an event and every property of the organization it reaches – null when the event never
  * reached the organization (another tenant's event is indistinguishable from a missing one).
  */
-export async function loadOrgEvent(db: Queryable, organizationId: string, eventId: string): Promise<{ event: EventPageEventRow; properties: EventPagePropertyRow[] } | null> {
-  const [events, properties] = await Promise.all([
+export async function loadOrgEvent(db: Queryable, organizationId: string, eventId: string, viewerId?: string): Promise<{
+  event: EventPageEventRow; properties: EventPagePropertyRow[]; revisions: EventRevisionRow[]; readVersion: number | null;
+} | null> {
+  const [events, properties, revisions, read] = await Promise.all([
     db.query<EventPageEventRow>(
       `SELECT e.id::text, e.source_id, e.data_class, e.level, e.severity, e.headline, e.description, e.area_label,
-              e.published_at, e.valid_from, e.valid_to, e.status, e.source_url, e.extra
-         FROM source_events e WHERE e.id = $2::uuid AND ${offeredUtilityEvent('e')}
+              e.published_at, e.valid_from, e.valid_to, e.status, e.source_url, e.extra, e.version, e.source_updated_at, e.last_seen_at,
+              u.operator_text, false AS removed,
+              CASE WHEN u.event_id IS NOT NULL THEN jsonb_build_object(
+                'utility', u.utility, 'noticeKind', u.notice_kind, 'kind', u.kind, 'state', u.state,
+                'restoredInferred', u.restored_inferred, 'plannedStart', u.planned_start, 'plannedEnd', u.planned_end,
+                'actualStart', u.actual_start, 'estimatedRestore', u.estimated_restore, 'restoredAt', u.restored_at,
+                'operatorName', e.extra->>'operatorName') END AS outage
+         FROM source_events e LEFT JOIN utility_outages u ON u.event_id = e.id
+        WHERE e.id = $2::uuid AND ${offeredUtilityEvent('e')}
           AND ${withoutCrisisSystemTests('e')} AND ${ORG_HAS_EVENT}`,
       [organizationId, eventId],
     ),
+    // Feed rows keep their event id after the source event is removed (0027), so the properties are
+    // found from the rows when the event itself is gone.
     db.query<EventPagePropertyRow>(
       `SELECT p.id AS property_id, p.name, p.address, ST_Y(p.location::geometry) AS lat, ST_X(p.location::geometry) AS lon,
               m.event_id IS NOT NULL AS matched, latest.id::text AS change_id, latest.change_type, latest.severity AS change_severity,
-              false AS superseded, ack.acknowledged_at
+              false AS superseded, ack.acknowledged_at, latest.version AS change_version, latest.headline AS change_headline,
+              latest.created_at AS change_created_at
          FROM properties p
-         JOIN source_events e ON e.id = $2::uuid
-         LEFT JOIN property_event_matches m ON m.organization_id = $1 AND m.property_id = p.id AND m.event_id = e.id AND ${customerUtilityMatch('e', 'm', 'p')}
+         LEFT JOIN source_events e ON e.id = $2::uuid
+         LEFT JOIN property_event_matches m ON m.organization_id = $1 AND m.property_id = p.id AND m.event_id = $2::uuid
+              AND (e.id IS NULL OR ${customerUtilityMatch('e', 'm', 'p')})
          LEFT JOIN LATERAL (
-           SELECT c.id, c.change_type, c.severity FROM monitoring_changes c
-            WHERE c.organization_id = $1 AND c.property_id = p.id AND c.event_id = e.id AND ${customerUtilityChange('c')}
+           SELECT c.id, c.change_type, c.severity, c.headline, c.created_at, ${changeVersionSql('c')} AS version FROM monitoring_changes c
+            WHERE c.organization_id = $1 AND c.property_id = p.id AND c.event_id = $2::uuid AND ${customerUtilityChange('c')}
+              AND ${withoutCrisisSystemTests('c')}
             ORDER BY c.created_at DESC, c.id DESC LIMIT 1
          ) latest ON true
          LEFT JOIN feed_acknowledgements ack ON ack.organization_id = $1 AND ack.change_id = latest.id
@@ -1225,9 +1364,59 @@ export async function loadOrgEvent(db: Queryable, organizationId: string, eventI
         ORDER BY p.name, p.id`,
       [organizationId, eventId],
     ),
+    listEventRevisions(db, eventId),
+    viewerId
+      ? db.query<{ version: number }>(`SELECT version FROM feed_event_reads WHERE organization_id = $1 AND viewer_id = $2 AND event_id = $3::uuid`, [organizationId, viewerId, eventId])
+      : Promise.resolve({ rows: [] as Array<{ version: number }> }),
   ]);
+  const readVersion = read.rows[0]?.version ?? null;
   const event = events.rows[0];
-  return event ? { event, properties: properties.rows } : null;
+  if (event) return { event, properties: properties.rows, revisions, readVersion };
+  // The source event was removed (gallrad): only the organization's own feed rows prove it reached it.
+  const rows = properties.rows.filter((p) => p.change_id);
+  if (!rows.length) return null;
+  const { rows: changes } = await db.query<{ source_id: string; data_class: string; severity: string; headline: string; created_at: Date; change_type: string }>(
+    `SELECT c.source_id, c.data_class, c.severity, c.headline, c.created_at, c.change_type FROM monitoring_changes c
+      WHERE c.organization_id = $1 AND c.event_id = $2::uuid AND ${offeredUtilityChange('c')} AND ${withoutCrisisSystemTests('c')}
+      ORDER BY c.created_at DESC, c.id DESC LIMIT 1`,
+    [organizationId, eventId],
+  );
+  const last = changes[0];
+  if (!last) return null;
+  const rev = revisions.at(-1);
+  return {
+    event: {
+      id: eventId, source_id: last.source_id, data_class: last.data_class, level: rev?.level ?? null, severity: rev?.severity ?? last.severity,
+      headline: rev?.headline ?? last.headline, description: rev?.description ?? null, area_label: rev?.area_label ?? null,
+      published_at: rev?.source_issued_at ?? null, valid_from: rev?.valid_from ?? null, valid_to: rev?.valid_to ?? null,
+      status: rev && rev.status !== 'active' ? rev.status : 'ended', source_url: null, extra: rev?.outage?.operatorName ? { operatorName: rev.outage.operatorName } : null,
+      version: rev?.version ?? null, source_updated_at: null, last_seen_at: rev?.recorded_at ?? last.created_at,
+      outage: rev?.outage ?? null, operator_text: rev?.description ?? null, removed: true,
+    },
+    properties: properties.rows.map((p) => ({ ...p, matched: false })),
+    revisions,
+    readVersion,
+  };
+}
+
+/** TENANT read: the event and feed row behind a feed row id ("chg-123"), for a row opened from the feed. */
+export async function findOrgChange(db: Queryable, organizationId: string, changeId: string): Promise<{
+  id: string; event_id: string | null; property_id: string; source_id: string; change_type: string; severity: string; headline: string;
+  created_at: Date; version: number | null; acknowledged_at: Date | null; name: string; address: string; lat: number; lon: number;
+} | null> {
+  const { rows } = await db.query<{
+    id: string; event_id: string | null; property_id: string; source_id: string; change_type: string; severity: string; headline: string;
+    created_at: Date; version: number | null; acknowledged_at: Date | null; name: string; address: string; lat: number; lon: number;
+  }>(
+    `SELECT c.id::text, c.event_id::text, c.property_id, c.source_id, c.change_type, c.severity, c.headline, c.created_at,
+            ${changeVersionSql('c')} AS version, ack.acknowledged_at, p.name, p.address,
+            ST_Y(p.location::geometry) AS lat, ST_X(p.location::geometry) AS lon
+       FROM monitoring_changes c JOIN properties p ON p.id = c.property_id AND p.organization_id = c.organization_id
+       LEFT JOIN feed_acknowledgements ack ON ack.organization_id = c.organization_id AND ack.change_id = c.id
+      WHERE c.organization_id = $1 AND c.id = $2::bigint AND ${offeredUtilityChange('c')} AND ${customerUtilityChange('c')}`,
+    [organizationId, changeId],
+  );
+  return rows[0] ?? null;
 }
 
 /** TENANT read: the event behind an SMS link key (`eventLinkKey`), only when it reached the organization and the key is unique. */

@@ -390,6 +390,18 @@ export const FeedItemSchema = z.object({
   ackRequired: z.boolean().optional(),
   /** When this specific feed row was acknowledged. */
   acknowledgedAt: IsoDateTimeSchema.nullable().optional(),
+  /** new | updated | ended | cancelled – "Ändrat sedan sist" lists updates. */
+  changeType: z.string().optional(),
+  /** The source event version this row is about (the notice that is read and acknowledged). */
+  eventVersion: z.number().int().optional(),
+  /** What this notice changed, most important first: "Förlängd" · "Ny beräknad sluttid 16:30, tidigare 14:00". */
+  change: z.object({ label: z.string(), text: z.string() }).optional(),
+  /** The source's own time for the notice, when it gives one (otherwise `publishedAt` is when it was registered). */
+  sourceIssuedAt: IsoDateTimeSchema.optional(),
+  /** Where the event stands: planned, under way or over. */
+  phase: z.enum(['upcoming', 'ongoing', 'ended']).optional(),
+  /** This person has not opened this notice yet (on any of their devices). */
+  unread: z.boolean().optional(),
   origin: DataOriginSchema,
 });
 export type FeedItem = z.infer<typeof FeedItemSchema>;

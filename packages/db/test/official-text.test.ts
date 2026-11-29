@@ -36,7 +36,7 @@ describe('warning-system test announcements', () => {
     expect(groupedFeed!.slice(0, groupedFeed!.indexOf('LIMIT $2'))).toContain(gate('c'));
     expect(recentChanges).toContain(gate('c'));
     expect(queries.find((sql) => sql.includes('SELECT m.property_id, m.match_method'))).toContain(gate('e'));
-    expect(queries.find((sql) => sql.includes('FROM source_events e WHERE e.id = $2::uuid'))).toContain(gate('e'));
+    expect(queries.find((sql) => sql.includes('WHERE e.id = $2::uuid AND'))).toContain(gate('e'));
     expect(groupedFeed).toContain("^test av (nytt varningssystem|se[-– ]alert)");
   });
 });
